@@ -1,43 +1,67 @@
-juego de naves en html5, sin frameworks, react, node,bun. 
+# Juego de Naves (HTML5 Canvas)
 
-Descripcion 
-La logica debe estar en un archivo js
-debe estar comentando y documentado el codigo ( solo lo mas importante)
+Juego de naves en HTML5, sin frameworks (sin React, Node, Bun).
 
-Tecnologia 
-html5 canvas 
-js SE6 
-Sin drameworks 
+## Descripción
+- La lógica debe estar en un archivo JS (`index.js`).
+- El código debe estar comentado y documentado solo en lo más importante.
 
-Ejecutar 
-index.js
+## Tecnología
+- HTML5 Canvas
+- JavaScript ES6
+- Sin frameworks
 
-Movimeinto 
-w arriba 
-s abajo
-a izquierda 
-d derecha 
+## Ejecutar
+- Abrir `index.html` en el navegador (doble clic).
 
-obstaculos 
-asteroides 
-satelites 
-gusanos espaciales 
-otras naves enemigas 
+## Controles
+- `Mouse`: mover la nave y apuntar (el triángulo sigue al cursor). En menú: flechas para navegar. Clic para fijar el mouse al canvas; `Esc` para liberarlo.
+- `Clic derecho rápido`: cambiar de habilidad (3 slots).
+- `Clic derecho mantenido`: activar la habilidad seleccionada.
+- `Espacio`: disparo continuo mientras esté presionado.
+- `Enter`: seleccionar opción en menú.
+- `R`: volver al menú
 
-enemigos 
-los satelites son lineales pero cada nivel 300 puntos  deben ir mas rapidos 
+## Menú
+- Opciones: **Jugar**, **Niveles**, **Descansar**.
+- **Descansar** recupera la HP de la nave al máximo.
 
-los asteriodes grandes 
-20 puntos 
-mediano 10 punto 
-chico 10 puntos 
+## Reglas del juego
+- 3 vidas con invencibilidad temporal al reaparecer (parpadeo).
+- Vida máxima de la nave del jugador: 500 HP (configurable en `index.js`).
+- La nave indica su vida por color: verde (>60%), amarillo (30%-60%), rojo (<30%).
+- Daño proporcional (nave/enemigos/jefe) configurado en `index.js`.
+- Los enemigos empiezan lentos y aumentan velocidad al subir de nivel (cada 300 puntos).
+- Aparecen menos enemigos a la vez (límites de spawn).
+- Nivel 1: jefe en 2 fases. Fase 1: Barco pirata. Fase 2: Esqueleto con espada espacial montado en la luna.
+- Los asteroides se parten en fragmentos más pequeños al ser destruidos.
+- Partículas de explosión al destruir asteroides.
 
-los gusanos deben ondular de esquina a esquina de diferentes colores  10 puntos 
+## Poderes (caen en bolitas, se activan al tocar)
+- Definidos en `powers.js` (archivo separado).
+- Probabilidad al soltar un poder: salud 10%, escudo 50%, disparos 20%, velocidad 20%.
+- `Salud`: recupera HP.
+- `Escudo`: invulnerabilidad temporal.
+- `Disparos`: disparo doble temporal.
+- `Velocidad`: aumenta la velocidad temporal.
 
-otras naves deben poder disparar da;o 5 puntos 
+## Indicador de habilidades (marco del juego)
+- El tiempo restante de `Escudo`, `Disparos` y `Velocidad` se muestra en el marco del canvas, sin textos dentro del área de juego.
+- Al activarse una habilidad, la punta inferior izquierda se enciende como una mecha y avanza por abajo, derecha y arriba hasta la esquina superior izquierda.
+- El color cambia con el tiempo restante: verde (>60%), amarillo (30%-60%) y rojo (<30%).
+- Si hay varias habilidades temporales activas, el marco muestra la que acaba primero. `Salud` es instantánea y no usa el marco.
 
-3 vidas con invencibilidad temporal al reaparecer (parpadeo)
-Asteroides se parten en fragmentos más pequeños al ser destruidos
-Partículas de explosión al destruir asteroides
+## Obstáculos / enemigos
+- Asteroides
+- Satélites
+- Gusanos espaciales
+- Otras naves enemigas
+- Jefe final
 
-Siempre los comentarios y preguntas realizalas en español 
+## Puntaje y comportamiento
+- Satélites: movimiento lineal, pero cada 300 puntos deben ir más rápido.
+- Asteroide grande: 20 puntos.
+- Asteroide mediano: 10 puntos.
+- Asteroide chico: 10 puntos.
+- Gusanos espaciales: ondulan de esquina a esquina, de diferentes colores. 10 puntos.
+- Otras naves enemigas: pueden disparar daño. 5 puntos.
