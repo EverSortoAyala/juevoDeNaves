@@ -15,16 +15,22 @@ Juego de naves en HTML5, sin frameworks (sin React, Node, Bun).
 - Abrir `index.html` en el navegador (doble clic).
 
 ## Controles
-- `Mouse`: mover la nave y apuntar (el triángulo sigue al cursor). En menú: flechas para navegar. Clic para fijar el mouse al canvas; `Esc` para liberarlo.
+- `Mouse`: mover la nave y apuntar (el triángulo sigue al cursor). Clic en partida para fijar el mouse al canvas; `Esc` para liberarlo.
 - `Clic derecho rápido`: cambiar de habilidad (3 slots).
 - `Clic derecho mantenido`: activar la habilidad seleccionada.
-- `Espacio`: disparo continuo mientras esté presionado.
-- `Enter`: seleccionar opción en menú.
-- `R`: volver al menú
+- Todas las teclas son configurables desde **Configuración**. Valores por defecto: `Espacio` disparo (continuo al mantener), `E` cambiar habilidad, `A` activar habilidad, `R` volver al menú, `↑`/`↓` navegar, `Enter` confirmar, `Esc` atrás.
 
 ## Menú
-- Opciones: **Jugar**, **Niveles**, **Descansar**.
+- Opciones: **Jugar**, **Niveles**, **Descansar**, **Configuración**.
 - **Descansar** recupera la HP de la nave al máximo.
+
+## Configuración
+- Pantalla donde el jugador elige la tecla de cada acción: disparar, cambiar habilidad, activar habilidad, volver al menú y navegación del menú (arriba, abajo, confirmar y atrás).
+- Para reasignar: seleccionar la acción con arriba/abajo y presionar Confirmar; luego presionar la tecla deseada. `Esc` cancela la captura.
+- Si una tecla ya estaba asignada a otra acción, se intercambian para evitar duplicados.
+- **Sensibilidad del ratón**: barra ajustable con `←`/`→` o arrastrándola con clic izquierdo (rango `0.25x` a `2.50x`). Afecta al cursor virtual con Pointer Lock, por lo que cambia movimiento y puntería.
+- **Restablecer valores** vuelve a los controles por defecto.
+- La configuración se guarda automáticamente en `localStorage`.
 
 ## Reglas del juego
 - 3 vidas con invencibilidad temporal al reaparecer (parpadeo).

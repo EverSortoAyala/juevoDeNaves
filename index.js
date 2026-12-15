@@ -1,7 +1,7 @@
 /*
   Juego de Naves - logica principal (ES6 + Canvas)
-  Controles: Mouse mover y apuntar, clic der. rápido cambiar habilidad, mantener activar,
-  Espacio disparo continuo, R menú. Esc libera el mouse.
+  Mouse mover/apuntar; clic der. rápido cambia habilidad y mantenido activa.
+  El resto de teclas se configuran en el menú Configuración.
 */
 (() => {
   'use strict';
@@ -21,15 +21,50 @@
   CONFIG.BOSS_MAX_HP = CONFIG.PLAYER_MAX_HP * 4; // 2000
   const RIGHT_HOLD_MS = 250; // clic derecho rápido cambia; mantener activa
 
+  const SETTINGS_STORAGE_KEY = 'juegoNaves.config.v1';
+  const DEFAULT_BINDINGS = {
+    shoot: 'Space',
+    changeAbility: 'KeyE',
+    activateAbility: 'KeyA',
+    menu: 'KeyR',
+    menuUp: 'ArrowUp',
+    menuDown: 'ArrowDown',
+    menuConfirm: 'Enter',
+    menuBack: 'Escape',
+  };
+  const ACTION_LABELS = {
+    shoot: 'Disparar',
+    changeAbility: 'Cambiar habilidad',
+    activateAbility: 'Activar habilidad',
+    menu: 'Volver al menú',
+    menuUp: 'Arriba',
+    menuDown: 'Abajo',
+    menuConfirm: 'Confirmar',
+    menuBack: 'Atrás',
+  };
+  const ACTION_ORDER = Object.keys(ACTION_LABELS);
+  const SETTINGS_ROWS = [...ACTION_ORDER, 'sensitivity', 'reset', 'back'];
+  const SENS_MIN = 0.25;
+  const SENS_MAX = 2.5;
+  const SENS_STEP = 0.05;
+
   const canvas = document.getElementById('game');
   const ctx = canvas.getContext('2d');
   const W = canvas.width;
   const H = canvas.height;
+  const SETTINGS_Y0 = 150;
+  const SETTINGS_ROW_H = 34;
+  const SETTINGS_BOX_X = W / 2 - 300;
+  const SETTINGS_BOX_W = 600;
 
   const state = {
-    screen: 'menu', // menu | levelSelect | playing
+    screen: 'menu', // menu | levelSelect | settings | playing
     menuIndex: 0,
     levelIndex: 0,
+    config: loadConfig(),
+    settingsIndex: 0,
+    capturing: null,
+    draggingSensitivity: false,
     levels: [
       { id: 1, name: 'Nivel 1 - Pirata Espacial', unlocked: true },
     ],
@@ -61,6 +96,99 @@
   const rand = (min, max) => Math.random() * (max - min) + min;
   const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
   const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+
+  // --- Configuración (teclas y sensibilidad) ---
+  function defaultConfig() {
+    return { keys: { ...DEFAULT_BINDINGS }, sensitivity: 1 };
+  }
+
+  function clampSensitivity(value) {
+    const v = Math.max(SENS_MIN, Math.min(SENS_MAX, Number(value) || 1));
+    return Math.round(v / SENS_STEP) * SENS_STEP;
+  }
+
+  function loadConfig() {
+    const cfg = defaultConfig();
+    try {
+      if (typeof localStorage === 'undefined') return cfg;
+      const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
+      if (!raw) return cfg;
+      const data = JSON.parse(raw);
+      if (data && data.keys) {
+        for (const action of ACTION_ORDER) {
+          if (typeof data.keys[action] === 'string' && data.keys[action]) cfg.keys[action] = data.keys[action];
+        }
+      }
+      if (data && typeof data.sensitivity === 'number') cfg.sensitivity = clampSensitivity(data.sensitivity);
+    } catch (_) {
+      // localStorage puede estar bloqueado: se usan valores por defecto.
+    }
+    return cfg;
+  }
+
+  function saveConfig() {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(state.config));
+      }
+    } catch (_) {
+      // No romper la partida si no se puede guardar.
+    }
+  }
+
+  function resetConfig() {
+    state.config = defaultConfig();
+    saveConfig();
+  }
+
+  function keyLabel(code) {
+    if (!code) return '—';
+    const names = {
+      Space: 'ESPACIO', Enter: 'ENTER', Escape: 'ESC', Backspace: 'BACKSPACE', Tab: 'TAB',
+      ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→',
+      ShiftLeft: 'SHIFT IZQ', ShiftRight: 'SHIFT DER',
+      ControlLeft: 'CTRL IZQ', ControlRight: 'CTRL DER',
+      AltLeft: 'ALT IZQ', AltRight: 'ALT DER',
+    };
+    if (names[code]) return names[code];
+    if (code.startsWith('Key')) return code.slice(3);
+    if (code.startsWith('Digit')) return code.slice(5);
+    if (code.startsWith('Numpad')) return `NUM ${code.slice(6)}`;
+    return code.toUpperCase();
+  }
+
+  function settingsSliderRect() {
+    const rowIndex = SETTINGS_ROWS.indexOf('sensitivity');
+    return { x: W / 2 + 30, y: SETTINGS_Y0 + rowIndex * SETTINGS_ROW_H + 9, w: 220, h: 14 };
+  }
+
+  function setSensitivityFromX(x) {
+    const r = settingsSliderRect();
+    const ratio = clamp((x - r.x) / r.w, 0, 1);
+    state.config.sensitivity = clampSensitivity(SENS_MIN + ratio * (SENS_MAX - SENS_MIN));
+  }
+
+  function adjustSensitivity(direction) {
+    state.config.sensitivity = clampSensitivity(state.config.sensitivity + direction * SENS_STEP);
+    saveConfig();
+  }
+
+  function assignKey(action, code) {
+    if (!ACTION_ORDER.includes(action)) return;
+    if (code === 'Escape') { state.capturing = null; return; }
+    const other = ACTION_ORDER.find((a) => a !== action && state.config.keys[a] === code);
+    if (other) state.config.keys[other] = state.config.keys[action];
+    state.config.keys[action] = code;
+    state.capturing = null;
+    saveConfig();
+  }
+
+  function openSettings() {
+    state.screen = 'settings';
+    state.settingsIndex = 0;
+    state.capturing = null;
+    resetRightButton();
+  }
 
   function makePlayer() {
     return {
@@ -119,37 +247,36 @@
     state.screen = 'menu';
     state.gameOver = false;
     state.win = false;
+    state.capturing = null;
+    state.draggingSensitivity = false;
     resetRightButton();
   }
 
   // --- Entrada de teclado ---
+  function shouldPreventDefault(code) {
+    return ['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Tab'].includes(code)
+      || Object.values(state.config.keys).includes(code);
+  }
+
   window.addEventListener('keydown', (e) => {
-    const key = e.key.toLowerCase();
-    state.keys[key] = true;
-    if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' ', 'space'].includes(key) || e.code === 'Space') e.preventDefault();
-    if (e.code === 'Space') state.keys.space = true;
+    const code = e.code;
+    state.keys[code] = true;
+    if (shouldPreventDefault(code)) e.preventDefault();
 
-    if (state.screen === 'menu') {
-      handleMenuKeys(key);
-      return;
-    }
-    if (state.screen === 'levelSelect') {
-      handleLevelKeys(key);
-      return;
-    }
+    if (state.screen === 'menu') { handleMenuKeys(code); return; }
+    if (state.screen === 'levelSelect') { handleLevelKeys(code); return; }
+    if (state.screen === 'settings') { handleSettingsKey(code); return; }
 
-    if (key === 'r' && !e.repeat) {
-      // R en partida: volver al menu
-      goMenu();
+    if (!e.repeat) {
+      if (code === state.config.keys.changeAbility) cycleAbility();
+      if (code === state.config.keys.activateAbility) activateSelectedAbility();
+      if (code === state.config.keys.menu) goMenu();
     }
-    if (key === 'enter' && (state.gameOver || state.win)) {
-      goMenu();
-    }
+    if (code === state.config.keys.menuConfirm && (state.gameOver || state.win)) goMenu();
   });
+
   window.addEventListener('keyup', (e) => {
-    const key = e.key.toLowerCase();
-    state.keys[key] = false;
-    if (e.code === 'Space' || key === ' ') state.keys.space = false;
+    state.keys[e.code] = false;
   });
 
   function canvasPos(e) {
@@ -171,10 +298,14 @@
   document.addEventListener('pointerlockerror', () => { state.mouse.locked = false; });
 
   canvas.addEventListener('mousemove', (e) => {
+    if (state.screen === 'settings' && state.draggingSensitivity) {
+      setSensitivityFromX(canvasPos(e).x);
+    }
     if (state.mouse.locked) {
-      // Con pointer lock usamos deltas para mover un cursor virtual dentro del canvas.
-      state.mouse.x = clamp(state.mouse.x + e.movementX, 0, W);
-      state.mouse.y = clamp(state.mouse.y + e.movementY, 0, H);
+      // Con pointer lock usamos deltas; la sensibilidad escala el cursor virtual.
+      const sens = state.config.sensitivity;
+      state.mouse.x = clamp(state.mouse.x + e.movementX * sens, 0, W);
+      state.mouse.y = clamp(state.mouse.y + e.movementY * sens, 0, H);
       state.mouse.active = true;
     } else {
       const pos = canvasPos(e);
@@ -189,8 +320,21 @@
   });
   canvas.addEventListener('contextmenu', (e) => e.preventDefault());
   canvas.addEventListener('mousedown', (e) => {
-    // Cualquier clic en el canvas pide confinamiento del mouse.
-    if (!state.mouse.locked) lockMouse();
+    // En partida, cualquier clic fija el mouse al canvas.
+    if (state.screen === 'playing' && !state.mouse.locked) lockMouse();
+
+    // La barra de sensibilidad se puede arrastrar con clic izquierdo.
+    if (state.screen === 'settings' && e.button === 0) {
+      const pos = canvasPos(e);
+      const r = settingsSliderRect();
+      if (pos.x >= r.x - 8 && pos.x <= r.x + r.w + 8 && pos.y >= r.y - 10 && pos.y <= r.y + r.h + 10) {
+        state.draggingSensitivity = true;
+        state.settingsIndex = SETTINGS_ROWS.indexOf('sensitivity');
+        setSensitivityFromX(pos.x);
+        return;
+      }
+    }
+
     if (e.button !== 2 || state.screen !== 'playing') return;
     const p = state.player;
     if (!p || state.gameOver || state.win || p.exploding > 0) return;
@@ -201,6 +345,11 @@
   });
 
   window.addEventListener('mouseup', (e) => {
+    if (e.button === 0 && state.draggingSensitivity) {
+      state.draggingSensitivity = false;
+      saveConfig();
+      return;
+    }
     if (e.button !== 2 || !state.mouse.rightDown) return;
     const heldMs = performance.now() - state.mouse.rightDownAt;
     const wasActivated = state.mouse.rightActivated;
@@ -212,7 +361,11 @@
     cycleAbility();
   });
 
-  window.addEventListener('blur', resetRightButton);
+  window.addEventListener('blur', () => {
+    resetRightButton();
+    if (state.draggingSensitivity) saveConfig();
+    state.draggingSensitivity = false;
+  });
 
   function resetRightButton() {
     state.mouse.rightDown = false;
@@ -241,25 +394,58 @@
     }
   }
 
-  function handleMenuKeys(key) {
-    const items = ['Jugar', 'Niveles', 'Descansar'];
-    if (key === 'arrowup') state.menuIndex = (state.menuIndex + items.length - 1) % items.length;
-    if (key === 'arrowdown') state.menuIndex = (state.menuIndex + 1) % items.length;
-    if (key === 'enter') {
-      const choice = items[state.menuIndex];
+  const MENU_ITEMS = ['Jugar', 'Niveles', 'Descansar', 'Configuración'];
+
+  function handleMenuKeys(code) {
+    if (code === state.config.keys.menuUp) state.menuIndex = (state.menuIndex + MENU_ITEMS.length - 1) % MENU_ITEMS.length;
+    if (code === state.config.keys.menuDown) state.menuIndex = (state.menuIndex + 1) % MENU_ITEMS.length;
+    if (code === state.config.keys.menuConfirm) {
+      const choice = MENU_ITEMS[state.menuIndex];
       if (choice === 'Jugar') startLevel(state.currentLevel || 1);
       if (choice === 'Niveles') state.screen = 'levelSelect';
       if (choice === 'Descansar') restAtMenu();
+      if (choice === 'Configuración') openSettings();
     }
   }
-  function handleLevelKeys(key) {
-    if (key === 'arrowup') state.levelIndex = (state.levelIndex + state.levels.length - 1) % state.levels.length;
-    if (key === 'arrowdown') state.levelIndex = (state.levelIndex + 1) % state.levels.length;
-    if (key === 'enter') {
+
+  function handleLevelKeys(code) {
+    if (code === state.config.keys.menuUp) state.levelIndex = (state.levelIndex + state.levels.length - 1) % state.levels.length;
+    if (code === state.config.keys.menuDown) state.levelIndex = (state.levelIndex + 1) % state.levels.length;
+    if (code === state.config.keys.menuConfirm) {
       const lvl = state.levels[state.levelIndex];
       if (lvl && lvl.unlocked) startLevel(lvl.id);
     }
-    if (key === 'escape' || key === 'backspace') state.screen = 'menu';
+    if (code === state.config.keys.menuBack || code === 'Backspace') state.screen = 'menu';
+  }
+
+  function handleSettingsKey(code) {
+    if (state.capturing) {
+      assignKey(state.capturing, code);
+      return;
+    }
+
+    const row = SETTINGS_ROWS[state.settingsIndex];
+    if (row === 'sensitivity' && code === 'ArrowLeft') { adjustSensitivity(-1); return; }
+    if (row === 'sensitivity' && code === 'ArrowRight') { adjustSensitivity(1); return; }
+
+    if (code === state.config.keys.menuUp) {
+      state.settingsIndex = (state.settingsIndex + SETTINGS_ROWS.length - 1) % SETTINGS_ROWS.length;
+      return;
+    }
+    if (code === state.config.keys.menuDown) {
+      state.settingsIndex = (state.settingsIndex + 1) % SETTINGS_ROWS.length;
+      return;
+    }
+    if (code === state.config.keys.menuConfirm) {
+      if (ACTION_ORDER.includes(row)) state.capturing = row;
+      else if (row === 'reset') resetConfig();
+      else if (row === 'back') { saveConfig(); goMenu(); }
+      return;
+    }
+    if (code === state.config.keys.menuBack || code === 'Backspace') {
+      saveConfig();
+      goMenu();
+    }
   }
 
   // --- Habilidades (slots) ---
@@ -485,7 +671,7 @@
     }
 
     p.fireCooldown -= dt;
-    if (state.keys.space && p.fireCooldown <= 0) { shootPlayer(mods.doubleShot); p.fireCooldown = CONFIG.PLAYER_FIRE_DELAY; }
+    if (state.keys[state.config.keys.shoot] && p.fireCooldown <= 0) { shootPlayer(mods.doubleShot); p.fireCooldown = CONFIG.PLAYER_FIRE_DELAY; }
     if (p.invuln > 0) { p.invuln -= dt; p.blink += dt * 12; }
 
     // Spawns
@@ -929,18 +1115,19 @@
       ctx.fillStyle = '#e8eefc'; const name = slot && slot.name ? slot.name : 'Vacio'; ctx.fillText(`${i + 1}. ${name}`, x + 34, slotY + 24);
     }
     ctx.fillStyle = '#b9c7e6'; ctx.font = '12px Arial'; ctx.textAlign = 'center';
-    ctx.fillText('Mouse mover/apuntar | Clic der. rápido: cambiar habilidad, mantener: activar | Espacio: disparo continuo | R menú (Esc libera mouse)', W / 2, slotY - 8);
+    const k = state.config.keys;
+    ctx.fillText(`Mouse mover/apuntar | ${keyLabel(k.shoot)}: disparo | ${keyLabel(k.changeAbility)}: cambiar | ${keyLabel(k.activateAbility)}: activar | ${keyLabel(k.menu)}: menú | Clic der. rápido/mantenido`, W / 2, slotY - 8);
     ctx.textAlign = 'left';
 
     if (state.gameOver) {
       ctx.fillStyle = 'rgba(0,0,0,0.55)'; ctx.fillRect(0, 0, W, H);
       ctx.fillStyle = '#ff8a8a'; ctx.font = '48px Arial'; ctx.textAlign = 'center'; ctx.fillText('GAME OVER', W / 2, H / 2 - 10);
-      ctx.fillStyle = '#fff'; ctx.font = '20px Arial'; ctx.fillText('Enter o R para volver al menu', W / 2, H / 2 + 30);
+      ctx.fillStyle = '#fff'; ctx.font = '20px Arial'; ctx.fillText(`${keyLabel(state.config.keys.menuConfirm)} o ${keyLabel(state.config.keys.menu)} para volver al menú`, W / 2, H / 2 + 30);
     }
     if (state.win) {
       ctx.fillStyle = 'rgba(0,0,0,0.45)'; ctx.fillRect(0, 0, W, H);
       ctx.fillStyle = '#8dffb0'; ctx.font = '48px Arial'; ctx.textAlign = 'center'; ctx.fillText('VICTORIA', W / 2, H / 2 - 10);
-      ctx.fillStyle = '#fff'; ctx.font = '20px Arial'; ctx.fillText('Derrotaste al jefe. Enter o R para menu', W / 2, H / 2 + 30);
+      ctx.fillStyle = '#fff'; ctx.font = '20px Arial'; ctx.fillText(`Derrotaste al jefe. ${keyLabel(state.config.keys.menuConfirm)} o ${keyLabel(state.config.keys.menu)} para menú`, W / 2, H / 2 + 30);
     }
   }
 
@@ -951,9 +1138,9 @@
     ctx.font = '20px Arial'; ctx.fillStyle = '#b9c7e6';
     ctx.fillText('Menu principal', W / 2, 170);
 
-    const items = ['Jugar', 'Niveles', 'Descansar'];
+    const items = MENU_ITEMS;
     for (let i = 0; i < items.length; i++) {
-      const y = 260 + i * 60;
+      const y = 240 + i * 60;
       const selected = i === state.menuIndex;
       ctx.fillStyle = selected ? '#1f3a5a' : '#141c28';
       ctx.fillRect(W / 2 - 160, y - 32, 320, 44);
@@ -965,9 +1152,88 @@
     }
 
     ctx.font = '16px Arial'; ctx.fillStyle = '#9fb2d9';
-    ctx.fillText('Usa Flechas y Enter', W / 2, 470);
+    ctx.fillText(`${keyLabel(state.config.keys.menuUp)}/${keyLabel(state.config.keys.menuDown)} mover | ${keyLabel(state.config.keys.menuConfirm)} seleccionar`, W / 2, 470);
     ctx.fillText(`HP nave: ${state.player ? state.player.hp : CONFIG.PLAYER_MAX_HP}/${CONFIG.PLAYER_MAX_HP}`, W / 2, 500);
     ctx.fillText('Descansar recupera la vida al maximo', W / 2, 530);
+  }
+
+  function drawSettings() {
+    drawBackground();
+    const slider = settingsSliderRect();
+
+    ctx.fillStyle = '#e8eefc';
+    ctx.font = '42px Arial';
+    ctx.textAlign = 'center';
+    ctx.fillText('CONFIGURACIÓN', W / 2, 100);
+    ctx.font = '14px Arial';
+    ctx.fillStyle = '#9fb2d9';
+    ctx.fillText('Confirmar en una acción: presiona una tecla | ←/→ o arrastra la barra: sensibilidad', W / 2, 128);
+
+    ctx.textAlign = 'left';
+    for (let i = 0; i < SETTINGS_ROWS.length; i++) {
+      const row = SETTINGS_ROWS[i];
+      const y = SETTINGS_Y0 + i * SETTINGS_ROW_H;
+      const selected = i === state.settingsIndex;
+      ctx.fillStyle = selected ? '#1f3a5a' : '#141c28';
+      ctx.fillRect(SETTINGS_BOX_X, y, SETTINGS_BOX_W, 30);
+      ctx.strokeStyle = selected ? '#7fd7ff' : '#5a6a80';
+      ctx.lineWidth = selected ? 2 : 1;
+      ctx.strokeRect(SETTINGS_BOX_X, y, SETTINGS_BOX_W, 30);
+
+      ctx.font = '18px Arial';
+      ctx.fillStyle = selected ? '#ffffff' : '#d6e2fb';
+      let label;
+      if (ACTION_ORDER.includes(row)) label = ACTION_LABELS[row];
+      else if (row === 'sensitivity') label = 'Sensibilidad del ratón';
+      else if (row === 'reset') label = 'Restablecer valores';
+      else label = 'Volver';
+      ctx.fillText(label, SETTINGS_BOX_X + 18, y + 21);
+
+      ctx.font = '16px Arial';
+      ctx.textAlign = 'right';
+      if (ACTION_ORDER.includes(row)) {
+        const capturing = selected && state.capturing === row;
+        ctx.fillStyle = capturing ? '#ffd34d' : '#b9c7e6';
+        ctx.fillText(
+          capturing ? 'Presiona una tecla…' : keyLabel(state.config.keys[row]),
+          SETTINGS_BOX_X + SETTINGS_BOX_W - 18,
+          y + 21
+        );
+      } else if (row === 'sensitivity') {
+        ctx.fillStyle = '#b9c7e6';
+        ctx.fillText(`${state.config.sensitivity.toFixed(2)}x`, slider.x - 12, y + 21);
+      } else {
+        ctx.fillStyle = '#b9c7e6';
+        ctx.fillText(keyLabel(state.config.keys.menuConfirm), SETTINGS_BOX_X + SETTINGS_BOX_W - 18, y + 21);
+      }
+      ctx.textAlign = 'left';
+    }
+
+    // Barra de sensibilidad (la puede arrastrar el usuario).
+    const ratio = (state.config.sensitivity - SENS_MIN) / (SENS_MAX - SENS_MIN);
+    ctx.fillStyle = '#0b1424';
+    ctx.fillRect(slider.x, slider.y, slider.w, slider.h);
+    ctx.fillStyle = '#66cfff';
+    ctx.fillRect(slider.x, slider.y, slider.w * ratio, slider.h);
+    ctx.strokeStyle = '#7fd7ff';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(slider.x, slider.y, slider.w, slider.h);
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(slider.x + slider.w * ratio, slider.y + slider.h / 2, 8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#0b1424';
+    ctx.stroke();
+
+    ctx.textAlign = 'center';
+    ctx.font = '16px Arial';
+    ctx.fillStyle = state.capturing ? '#ffd34d' : '#9fb2d9';
+    if (state.capturing) {
+      ctx.fillText(`Capturando ${ACTION_LABELS[state.capturing]}: presiona una tecla (${keyLabel(state.config.keys.menuBack)} cancela)`, W / 2, 558);
+    } else {
+      ctx.fillText(`${keyLabel(state.config.keys.menuUp)}/${keyLabel(state.config.keys.menuDown)} mover | ${keyLabel(state.config.keys.menuConfirm)} editar | ${keyLabel(state.config.keys.menuBack)} volver`, W / 2, 558);
+    }
+    ctx.textAlign = 'left';
   }
 
   function drawLevelSelect() {
@@ -987,7 +1253,7 @@
       ctx.fillText(`${lvl.name}${lvl.unlocked ? '' : ' (bloqueado)'}`, W / 2, y);
     }
     ctx.font = '16px Arial'; ctx.fillStyle = '#9fb2d9';
-    ctx.fillText('Enter: jugar nivel | Esc: volver', W / 2, 500);
+    ctx.fillText(`${keyLabel(state.config.keys.menuConfirm)}: jugar nivel | ${keyLabel(state.config.keys.menuBack)}: volver`, W / 2, 500);
   }
 
   // Retícula virtual del mouse (visible cuando el puntero está confinado).
@@ -1011,6 +1277,7 @@
   function render() {
     if (state.screen === 'menu') { drawMenu(); drawCursor(); return; }
     if (state.screen === 'levelSelect') { drawLevelSelect(); drawCursor(); return; }
+    if (state.screen === 'settings') { drawSettings(); drawCursor(); return; }
     drawBackground();
     drawParticles();
     drawAsteroids();
