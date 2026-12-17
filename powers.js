@@ -1,24 +1,32 @@
 /*
   Powers module (archivo separado)
   - Poderes que caen en bolitas y se activan al tocarlos.
-  - Probabilidades al soltar: salud 10%, escudo 50%, disparos 20%, velocidad 20%.
-  - Escudo, disparos y velocidad son temporales; su tiempo se muestra en el marco del juego.
+  - Cada poder tiene una forma, color y palpitacion propias.
+  - Probabilidades al soltar: salud 10%, escudo 35%, disparos 20%, velocidad 20%, nave x3 15%.
+  - Escudo, disparos, velocidad y nave x3 son temporales; su tiempo se muestra en el marco del juego.
 */
 (() => {
   'use strict';
 
+  const PULSE_SPEED = 5.2;
+
+  // Formas: cross (cruz), shield (escudo), double (doble disparo), bolt (rayo), trio (tres naves).
   const TYPES = [
-    { type: 'salud',     chance: 10, color: '#4dff88', label: 'S', name: 'Salud' },
-    { type: 'escudo',    chance: 50, color: '#66cfff', label: 'E', name: 'Escudo' },
-    { type: 'disparos',  chance: 20, color: '#ffcc4d', label: 'D', name: 'Disparos' },
-    { type: 'velocidad', chance: 20, color: '#ff7ad9', label: 'V', name: 'Velocidad' },
+    { type: 'salud',       chance: 10, color: '#35f28f', glow: '#b5ffd6', shape: 'cross',  label: '+',  name: 'Salud' },
+    { type: 'escudo',      chance: 35, color: '#35c8ff', glow: '#b8ecff', shape: 'shield', label: 'E',  name: 'Escudo' },
+    { type: 'disparos',    chance: 20, color: '#ffc233', glow: '#ffe9a6', shape: 'double', label: 'D',  name: 'Disparos' },
+    { type: 'velocidad',   chance: 20, color: '#ff5fc8', glow: '#ffb9e8', shape: 'bolt',   label: 'V',  name: 'Velocidad' },
+    { type: 'multiplicar', chance: 15, color: '#a970ff', glow: '#e0ccff', shape: 'trio',   label: '×3', name: 'Nave ×3' },
   ];
+  const TYPE_BY_ID = {};
+  for (const t of TYPES) TYPE_BY_ID[t.type] = t;
 
   // Duración de cada poder temporal (el marco del juego usa estos valores).
   const TIMED_EFFECTS = [
     { key: 'shield', type: 'escudo', duration: 6 },
     { key: 'shots', type: 'disparos', duration: 8 },
     { key: 'speed', type: 'velocidad', duration: 8 },
+    { key: 'tripleShips', type: 'multiplicar', duration: 8 },
   ];
 
   const state = {
@@ -27,6 +35,7 @@
       shield: 0,
       speed: 0,
       shots: 0,
+      tripleShips: 0,
     },
     dropChance: 0.35, // probabilidad de que aparezca un poder al eliminar enemigo
   };
@@ -36,9 +45,10 @@
     state.effects.shield = 0;
     state.effects.speed = 0;
     state.effects.shots = 0;
+    state.effects.tripleShips = 0;
   }
 
-  // Selecciona tipo por probabilidad (10/50/20/20).
+  // Selecciona tipo por probabilidad (10/35/20/20/15).
   function pickType() {
     const roll = Math.random() * 100;
     let acc = 0;
@@ -62,6 +72,7 @@
       label: def.label,
       name: def.name,
       wobble: Math.random() * Math.PI * 2,
+      phase: Math.random() * Math.PI * 2, // desfase para que no todos pulsen a la vez
     });
   }
 
@@ -114,24 +125,122 @@
     state.items = state.items.filter((it) => it.y < H + 260);
   }
 
+  // --- Dibujo de iconos (compartido por items que caen y slots del HUD) ---
+  function hexToRgb(hex) {
+    const n = parseInt(hex.slice(1), 16);
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  }
+
+  function mixColor(from, to, amount) {
+    const a = hexToRgb(from);
+    const b = hexToRgb(to);
+    const t = Math.max(0, Math.min(1, amount));
+    return `rgb(${Math.round(a[0] + (b[0] - a[0]) * t)}, ${Math.round(a[1] + (b[1] - a[1]) * t)}, ${Math.round(a[2] + (b[2] - a[2]) * t)})`;
+  }
+
+  function traceShape(ctx, shape, r) {
+    ctx.beginPath();
+    if (shape === 'cross') {
+      // Cruz de salud.
+      const arm = r * 0.48;
+      const len = r * 0.95;
+      ctx.moveTo(-arm, -len);
+      ctx.lineTo(arm, -len);
+      ctx.lineTo(arm, -arm);
+      ctx.lineTo(len, -arm);
+      ctx.lineTo(len, arm);
+      ctx.lineTo(arm, arm);
+      ctx.lineTo(arm, len);
+      ctx.lineTo(-arm, len);
+      ctx.lineTo(-arm, arm);
+      ctx.lineTo(-len, arm);
+      ctx.lineTo(-len, -arm);
+      ctx.lineTo(-arm, -arm);
+      ctx.closePath();
+    } else if (shape === 'shield') {
+      // Escudo.
+      ctx.moveTo(0, -1.02 * r);
+      ctx.lineTo(0.82 * r, -0.66 * r);
+      ctx.lineTo(0.82 * r, 0.08 * r);
+      ctx.quadraticCurveTo(0.78 * r, 0.72 * r, 0, 1.08 * r);
+      ctx.quadraticCurveTo(-0.78 * r, 0.72 * r, -0.82 * r, 0.08 * r);
+      ctx.lineTo(-0.82 * r, -0.66 * r);
+      ctx.closePath();
+    } else if (shape === 'double') {
+      // Doble disparo: dos proyectiles en punta.
+      for (const cx of [-0.48 * r, 0.48 * r]) {
+        ctx.moveTo(cx + 0.42 * r, 0);
+        ctx.lineTo(cx - 0.38 * r, -0.68 * r);
+        ctx.lineTo(cx - 0.12 * r, 0);
+        ctx.lineTo(cx - 0.38 * r, 0.68 * r);
+        ctx.closePath();
+      }
+    } else if (shape === 'bolt') {
+      // Rayo de velocidad.
+      ctx.moveTo(0.22 * r, -1.05 * r);
+      ctx.lineTo(-0.68 * r, 0.10 * r);
+      ctx.lineTo(-0.10 * r, 0.10 * r);
+      ctx.lineTo(-0.26 * r, 1.05 * r);
+      ctx.lineTo(0.68 * r, -0.18 * r);
+      ctx.lineTo(0.10 * r, -0.18 * r);
+      ctx.closePath();
+    } else if (shape === 'trio') {
+      // Tres naves en formacion (poder Nave x3).
+      const addShip = (cx, cy, s) => {
+        ctx.moveTo(cx, cy - s);
+        ctx.lineTo(cx + s * 0.8, cy + s * 0.85);
+        ctx.lineTo(cx, cy + s * 0.38);
+        ctx.lineTo(cx - s * 0.8, cy + s * 0.85);
+        ctx.closePath();
+      };
+      addShip(0, -0.48 * r, 0.5 * r);
+      addShip(-0.48 * r, 0.48 * r, 0.5 * r);
+      addShip(0.48 * r, 0.48 * r, 0.5 * r);
+    }
+  }
+
+  // Dibuja el icono de un poder con su forma, color y palpitacion.
+  function drawIcon(ctx, type, x, y, r, timeSec, phase = 0, strength = 1) {
+    const def = TYPE_BY_ID[type];
+    if (!def) return;
+    const pulse = 0.5 + 0.5 * Math.sin((timeSec || 0) * PULSE_SPEED + (phase || 0));
+    const power = Math.max(0, Math.min(1, strength));
+
+    // Halo que crece y se desvanece: sensacion de palpitacion.
+    ctx.save();
+    ctx.globalAlpha = (0.16 + 0.24 * pulse) * power;
+    ctx.fillStyle = def.color;
+    ctx.beginPath();
+    ctx.arc(x, y, r * (1.5 + 0.4 * pulse), 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = (0.35 + 0.3 * pulse) * power;
+    ctx.strokeStyle = def.glow;
+    ctx.lineWidth = Math.max(1, r * 0.12);
+    ctx.beginPath();
+    ctx.arc(x, y, r * (1.1 + 0.14 * pulse), 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+
+    // Forma: escala y aclara el color con cada latido.
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(1 + pulse * 0.09, 1 + pulse * 0.09);
+    ctx.shadowColor = def.color;
+    ctx.shadowBlur = r * (0.35 + 0.75 * pulse) * power;
+    ctx.fillStyle = mixColor(def.color, def.glow, 0.1 + 0.5 * pulse);
+    ctx.strokeStyle = 'rgba(8, 17, 31, 0.8)';
+    ctx.lineWidth = Math.max(1.2, r * 0.14);
+    ctx.lineJoin = 'round';
+    traceShape(ctx, def.shape, r);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
+
   function draw(ctx) {
+    const now = performance.now() / 1000;
     for (const item of state.items) {
-      ctx.save();
-      ctx.beginPath();
-      ctx.arc(item.x, item.y, item.r, 0, Math.PI * 2);
-      ctx.fillStyle = item.color;
-      ctx.globalAlpha = 0.9;
-      ctx.fill();
-      ctx.globalAlpha = 1;
-      ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = 2;
-      ctx.stroke();
-      ctx.fillStyle = '#08111f';
-      ctx.font = 'bold 13px Arial';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(item.label, item.x, item.y + 0.5);
-      ctx.restore();
+      drawIcon(ctx, item.type, item.x, item.y, item.r, now, item.phase, 1);
     }
   }
 
@@ -140,6 +249,7 @@
       shieldActive: state.effects.shield > 0,
       speedMul: state.effects.speed > 0 ? 1.4 : 1,
       doubleShot: state.effects.shots > 0,
+      tripleShips: state.effects.tripleShips > 0,
       effects: { ...state.effects },
     };
   }
@@ -164,5 +274,5 @@
     return best;
   }
 
-  window.GamePowers = { reset, maybeDrop, update, draw, getModifiers, getFuse, activate: applyEffect };
+  window.GamePowers = { reset, maybeDrop, update, draw, drawIcon, getModifiers, getFuse, activate: applyEffect };
 })();
