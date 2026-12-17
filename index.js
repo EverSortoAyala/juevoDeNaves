@@ -1,7 +1,8 @@
 /*
   Juego de Naves - logica principal (ES6 + Canvas)
-  Mouse mover/apuntar; clic der. rápido cambia habilidad y mantenido activa.
-  El resto de teclas se configuran en el menú Configuración.
+  Mouse: mueve la nave y gira el apuntado con sensibilidades separadas.
+  Todas las acciones (movimiento, habilidades y menú) se asignan a una tecla
+  o a un botón del mouse desde el menú Configuración.
 */
 (() => {
   'use strict';
@@ -17,15 +18,26 @@
     BOSS_SCORE: 600,
     SATELLITE_BASE_SPEED: 70,
     SATELLITE_SPEED_STEP: 20,
+    PLAYER_TURN_SPEED: 3.2,           // rad/s al girar con teclas/botones
+    MOUSE_ROTATE_RAD_PER_PX: 0.0032,  // giro relativo por píxel de mouse a 1x
   };
   CONFIG.BOSS_MAX_HP = CONFIG.PLAYER_MAX_HP * 4; // 2000
   const RIGHT_HOLD_MS = 250; // clic derecho rápido cambia; mantener activa
 
   const SETTINGS_STORAGE_KEY = 'juegoNaves.config.v1';
+  // Cada acción se guarda con el código de tecla (KeyboardEvent.code) o con un
+  // botón del mouse: Mouse0 izquierdo, Mouse1 medio, Mouse2 derecho, Mouse3/4 extra.
   const DEFAULT_BINDINGS = {
+    moveUp: 'KeyW',
+    moveDown: 'KeyS',
+    moveLeft: 'KeyA',
+    moveRight: 'KeyD',
+    rotateLeft: 'ArrowLeft',
+    rotateRight: 'ArrowRight',
     shoot: 'Space',
     changeAbility: 'KeyE',
-    activateAbility: 'KeyA',
+    activateAbility: 'KeyF',
+    abilityGesture: 'Mouse2',
     menu: 'KeyR',
     menuUp: 'ArrowUp',
     menuDown: 'ArrowDown',
@@ -33,17 +45,50 @@
     menuBack: 'Escape',
   };
   const ACTION_LABELS = {
+    moveUp: 'Mover arriba',
+    moveDown: 'Mover abajo',
+    moveLeft: 'Mover izquierda',
+    moveRight: 'Mover derecha',
+    rotateLeft: 'Girar izquierda',
+    rotateRight: 'Girar derecha',
     shoot: 'Disparar',
     changeAbility: 'Cambiar habilidad',
     activateAbility: 'Activar habilidad',
+    abilityGesture: 'Habilidad (rápido/mantenido)',
     menu: 'Volver al menú',
     menuUp: 'Arriba',
     menuDown: 'Abajo',
     menuConfirm: 'Confirmar',
     menuBack: 'Atrás',
   };
-  const ACTION_ORDER = Object.keys(ACTION_LABELS);
-  const SETTINGS_ROWS = [...ACTION_ORDER, 'sensitivity', 'reset', 'back'];
+  const ACTION_GROUPS = [
+    { title: 'Movimiento', actions: ['moveUp', 'moveDown', 'moveLeft', 'moveRight', 'rotateLeft', 'rotateRight'] },
+    { title: 'Habilidades', actions: ['shoot', 'changeAbility', 'activateAbility', 'abilityGesture'] },
+    { title: 'Menú', actions: ['menu', 'menuUp', 'menuDown', 'menuConfirm', 'menuBack'] },
+  ];
+  const ACTION_ORDER = ACTION_GROUPS.flatMap((group) => group.actions);
+  const MOUSE_BUTTON_NAMES = {
+    Mouse0: 'CLIC IZQ',
+    Mouse1: 'CLIC MEDIO',
+    Mouse2: 'CLIC DER',
+    Mouse3: 'BOTÓN 4',
+    Mouse4: 'BOTÓN 5',
+  };
+  // Filas de Configuración: secciones, asignaciones, sensibilidades y acciones.
+  function buildSettingsRows() {
+    const rows = [];
+    for (const group of ACTION_GROUPS) {
+      rows.push({ type: 'header', label: group.title });
+      for (const action of group.actions) rows.push({ type: 'binding', action });
+    }
+    rows.push({ type: 'header', label: 'Ratón' });
+    rows.push({ type: 'slider', key: 'moveSensitivity', label: 'Sensibilidad de movimiento' });
+    rows.push({ type: 'slider', key: 'rotateSensitivity', label: 'Sensibilidad de rotación' });
+    rows.push({ type: 'action', action: 'reset', label: 'Restablecer valores' });
+    rows.push({ type: 'action', action: 'back', label: 'Volver' });
+    return rows;
+  }
+  const SETTINGS_ROWS = buildSettingsRows();
   const SENS_MIN = 0.25;
   const SENS_MAX = 2.5;
   const SENS_STEP = 0.05;
@@ -52,10 +97,22 @@
   const ctx = canvas.getContext('2d');
   const W = canvas.width;
   const H = canvas.height;
-  const SETTINGS_Y0 = 150;
-  const SETTINGS_ROW_H = 34;
-  const SETTINGS_BOX_X = W / 2 - 300;
-  const SETTINGS_BOX_W = 600;
+  const SETTINGS_VIEW = { top: 150, bottom: H - 80 };
+  const SETTINGS_ROW_H = 30;
+  const SETTINGS_HEADER_H = 26;
+  const SETTINGS_BOX_X = W / 2 - 320;
+  const SETTINGS_BOX_W = 640;
+  // Posición de cada fila dentro de la lista desplazable de Configuración.
+  const SETTINGS_LAYOUT = (() => {
+    let y = 0;
+    const items = SETTINGS_ROWS.map((row) => {
+      const h = row.type === 'header' ? SETTINGS_HEADER_H : SETTINGS_ROW_H;
+      const item = { row, y, h };
+      y += h;
+      return item;
+    });
+    return { items, total: y };
+  })();
 
   const state = {
     screen: 'menu', // menu | levelSelect | settings | playing
@@ -63,17 +120,19 @@
     levelIndex: 0,
     config: loadConfig(),
     settingsIndex: 0,
+    settingsScroll: 0,
     capturing: null,
-    draggingSensitivity: false,
+    draggingSlider: null,
     levels: [
       { id: 1, name: 'Nivel 1 - Pirata Espacial', unlocked: true },
     ],
-    keys: {},
+    held: new Set(), // teclas y botones del mouse presionados ahora mismo
     // Mouse: posición virtual dentro del canvas. Con Pointer Lock el cursor no sale del canvas.
     mouse: {
       x: W * 0.2, y: H * 0.5, active: false, locked: false,
-      rightDown: false, rightDownAt: 0, rightActivated: false,
     },
+    // Gesto de habilidad: clic rápido cambia, mantener activa.
+    gesture: { down: false, downAt: 0, activated: false },
     player: null,
     bullets: [],
     enemyBullets: [],
@@ -97,9 +156,13 @@
   const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
   const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 
-  // --- Configuración (teclas y sensibilidad) ---
+  // --- Configuración (asignaciones y sensibilidades) ---
   function defaultConfig() {
-    return { keys: { ...DEFAULT_BINDINGS }, sensitivity: 1 };
+    return {
+      bindings: { ...DEFAULT_BINDINGS },
+      moveSensitivity: 1,
+      rotateSensitivity: 1,
+    };
   }
 
   function clampSensitivity(value) {
@@ -107,6 +170,7 @@
     return Math.round(v / SENS_STEP) * SENS_STEP;
   }
 
+  // Migra configuraciones viejas ({ keys, sensitivity }) al modelo nuevo.
   function loadConfig() {
     const cfg = defaultConfig();
     try {
@@ -114,16 +178,43 @@
       const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
       if (!raw) return cfg;
       const data = JSON.parse(raw);
-      if (data && data.keys) {
-        for (const action of ACTION_ORDER) {
-          if (typeof data.keys[action] === 'string' && data.keys[action]) cfg.keys[action] = data.keys[action];
+      if (!data) return cfg;
+      const stored = data.bindings || data.keys || {};
+      const storedActions = new Set();
+      for (const action of ACTION_ORDER) {
+        if (typeof stored[action] === 'string' && stored[action]) {
+          cfg.bindings[action] = stored[action];
+          storedActions.add(action);
         }
       }
-      if (data && typeof data.sensitivity === 'number') cfg.sensitivity = clampSensitivity(data.sensitivity);
+      // La antigua tecla por defecto de "Activar habilidad" (A) ahora es
+      // "Mover izquierda"; si el jugador no la había cambiado, se actualiza.
+      if (stored.activateAbility === 'KeyA' && !stored.moveLeft) {
+        cfg.bindings.activateAbility = DEFAULT_BINDINGS.activateAbility;
+      }
+      if (typeof data.sensitivity === 'number') cfg.moveSensitivity = clampSensitivity(data.sensitivity);
+      if (typeof data.moveSensitivity === 'number') cfg.moveSensitivity = clampSensitivity(data.moveSensitivity);
+      if (typeof data.rotateSensitivity === 'number') cfg.rotateSensitivity = clampSensitivity(data.rotateSensitivity);
+      normalizeBindings(cfg.bindings, storedActions);
     } catch (_) {
       // localStorage puede estar bloqueado: se usan valores por defecto.
     }
     return cfg;
+  }
+
+  // Evita duplicados: conserva primero lo guardado y desasigna los valores
+  // por defecto que chocaron con la configuración existente.
+  function normalizeBindings(bindings, storedActions) {
+    const used = new Set();
+    const order = [
+      ...ACTION_ORDER.filter((action) => storedActions.has(action)),
+      ...ACTION_ORDER.filter((action) => !storedActions.has(action)),
+    ];
+    for (const action of order) {
+      const token = bindings[action];
+      if (!token || used.has(token)) { bindings[action] = ''; continue; }
+      used.add(token);
+    }
   }
 
   function saveConfig() {
@@ -157,28 +248,77 @@
     return code.toUpperCase();
   }
 
-  function settingsSliderRect() {
-    const rowIndex = SETTINGS_ROWS.indexOf('sensitivity');
-    return { x: W / 2 + 30, y: SETTINGS_Y0 + rowIndex * SETTINGS_ROW_H + 9, w: 220, h: 14 };
+  function bindingLabel(token) {
+    if (!token) return '—';
+    return MOUSE_BUTTON_NAMES[token] || keyLabel(token);
   }
 
-  function setSensitivityFromX(x) {
-    const r = settingsSliderRect();
+  function bindingFor(action) {
+    return state.config.bindings[action] || '';
+  }
+
+  function actionForToken(token) {
+    return ACTION_ORDER.find((action) => bindingFor(action) === token) || null;
+  }
+
+  function isHeld(action) {
+    const token = bindingFor(action);
+    return !!token && state.held.has(token);
+  }
+
+  function selectableSettingsRows() {
+    return SETTINGS_ROWS.filter((row) => row.type !== 'header');
+  }
+
+  function currentSettingsRow() {
+    return selectableSettingsRows()[state.settingsIndex] || null;
+  }
+
+  function settingsRowItem(row) {
+    return SETTINGS_LAYOUT.items.find((item) => item.row === row) || null;
+  }
+
+  function settingsSliderRect(key) {
+    const item = SETTINGS_LAYOUT.items.find((i) => i.row.type === 'slider' && i.row.key === key);
+    if (!item) return { x: 0, y: 0, w: 0, h: 0 };
+    const y = SETTINGS_VIEW.top + item.y - state.settingsScroll;
+    return { x: W / 2 + 40, y: y + 8, w: 190, h: 14 };
+  }
+
+  function setSensitivityFromX(key, x) {
+    const r = settingsSliderRect(key);
+    if (!r.w) return;
     const ratio = clamp((x - r.x) / r.w, 0, 1);
-    state.config.sensitivity = clampSensitivity(SENS_MIN + ratio * (SENS_MAX - SENS_MIN));
+    state.config[key] = clampSensitivity(SENS_MIN + ratio * (SENS_MAX - SENS_MIN));
   }
 
-  function adjustSensitivity(direction) {
-    state.config.sensitivity = clampSensitivity(state.config.sensitivity + direction * SENS_STEP);
+  function adjustSensitivity(key, direction) {
+    state.config[key] = clampSensitivity(state.config[key] + direction * SENS_STEP);
     saveConfig();
   }
 
-  function assignKey(action, code) {
+  function settingsMaxScroll() {
+    const viewH = SETTINGS_VIEW.bottom - SETTINGS_VIEW.top;
+    return Math.max(0, SETTINGS_LAYOUT.total - viewH);
+  }
+
+  // Mantiene visible la fila seleccionada dentro de la lista desplazable.
+  function ensureSettingsVisible() {
+    const item = settingsRowItem(currentSettingsRow());
+    if (!item) return;
+    const viewH = SETTINGS_VIEW.bottom - SETTINGS_VIEW.top;
+    if (item.y - state.settingsScroll < 0) state.settingsScroll = item.y;
+    else if (item.y + item.h - state.settingsScroll > viewH) state.settingsScroll = item.y + item.h - viewH;
+    state.settingsScroll = clamp(state.settingsScroll, 0, settingsMaxScroll());
+  }
+
+  function assignBinding(action, token) {
     if (!ACTION_ORDER.includes(action)) return;
-    if (code === 'Escape') { state.capturing = null; return; }
-    const other = ACTION_ORDER.find((a) => a !== action && state.config.keys[a] === code);
-    if (other) state.config.keys[other] = state.config.keys[action];
-    state.config.keys[action] = code;
+    if (token === 'Escape') { state.capturing = null; return; }
+    const current = bindingFor(action);
+    const other = ACTION_ORDER.find((a) => a !== action && bindingFor(a) === token);
+    if (other) state.config.bindings[other] = current;
+    state.config.bindings[action] = token;
     state.capturing = null;
     saveConfig();
   }
@@ -186,8 +326,10 @@
   function openSettings() {
     state.screen = 'settings';
     state.settingsIndex = 0;
+    state.settingsScroll = 0;
     state.capturing = null;
-    resetRightButton();
+    state.draggingSlider = null;
+    resetAbilityGesture();
   }
 
   function makePlayer() {
@@ -224,7 +366,7 @@
     state.lastTime = 0;
     state.spawnTimers = { asteroid: 1.4, satellite: 2.2, worm: 4.0, enemy: 4.5 };
     state.levelSpeedBonus = 0;
-    resetRightButton();
+    resetAbilityGesture();
     if (window.GamePowers) window.GamePowers.reset();
   }
 
@@ -248,35 +390,62 @@
     state.gameOver = false;
     state.win = false;
     state.capturing = null;
-    state.draggingSensitivity = false;
-    resetRightButton();
+    state.draggingSlider = null;
+    resetAbilityGesture();
   }
 
-  // --- Entrada de teclado ---
+  // --- Entrada (teclado y botones del mouse) ---
   function shouldPreventDefault(code) {
     return ['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Tab'].includes(code)
-      || Object.values(state.config.keys).includes(code);
+      || ACTION_ORDER.some((action) => bindingFor(action) === code);
+  }
+
+  // Ejecuta la acción semántica, venga de tecla o de botón del mouse.
+  function handleActionPress(action) {
+    if (!action) return;
+    if (state.screen === 'menu') { handleMenuAction(action); return; }
+    if (state.screen === 'levelSelect') { handleLevelAction(action); return; }
+    if (state.screen === 'settings') { handleSettingsAction(action); return; }
+    if (state.screen !== 'playing') return;
+    if (action === 'changeAbility') cycleAbility();
+    else if (action === 'activateAbility') activateSelectedAbility();
+    else if (action === 'menu') goMenu();
+    else if (action === 'menuConfirm' && (state.gameOver || state.win)) goMenu();
+    else if (action === 'abilityGesture') startAbilityGesture();
   }
 
   window.addEventListener('keydown', (e) => {
     const code = e.code;
-    state.keys[code] = true;
+
+    // Captura de asignación: la siguiente tecla (o botón) se guarda.
+    if (state.screen === 'settings' && state.capturing) {
+      e.preventDefault();
+      if (e.repeat) return; // ignorar repeticiones de la tecla que abrió la captura
+      if (code === 'Escape') { state.capturing = null; return; }
+      assignBinding(state.capturing, code);
+      return;
+    }
+
+    state.held.add(code);
     if (shouldPreventDefault(code)) e.preventDefault();
 
-    if (state.screen === 'menu') { handleMenuKeys(code); return; }
-    if (state.screen === 'levelSelect') { handleLevelKeys(code); return; }
-    if (state.screen === 'settings') { handleSettingsKey(code); return; }
-
-    if (!e.repeat) {
-      if (code === state.config.keys.changeAbility) cycleAbility();
-      if (code === state.config.keys.activateAbility) activateSelectedAbility();
-      if (code === state.config.keys.menu) goMenu();
+    // Ajuste de sensibilidad con flechas (independiente de las asignaciones).
+    if (state.screen === 'settings') {
+      const row = currentSettingsRow();
+      if (row && row.type === 'slider') {
+        if (code === 'ArrowLeft') { adjustSensitivity(row.key, -1); return; }
+        if (code === 'ArrowRight') { adjustSensitivity(row.key, 1); return; }
+      }
     }
-    if (code === state.config.keys.menuConfirm && (state.gameOver || state.win)) goMenu();
+
+    if (e.repeat) return;
+    const action = actionForToken(code) || (code === 'Backspace' ? 'menuBack' : null);
+    if (action) handleActionPress(action);
   });
 
   window.addEventListener('keyup', (e) => {
-    state.keys[e.code] = false;
+    state.held.delete(e.code);
+    if (state.gesture.down && bindingFor('abilityGesture') === e.code) endAbilityGesture();
   });
 
   function canvasPos(e) {
@@ -298,20 +467,29 @@
   document.addEventListener('pointerlockerror', () => { state.mouse.locked = false; });
 
   canvas.addEventListener('mousemove', (e) => {
-    if (state.screen === 'settings' && state.draggingSensitivity) {
-      setSensitivityFromX(canvasPos(e).x);
+    if (state.screen === 'settings' && state.draggingSlider) {
+      setSensitivityFromX(state.draggingSlider, canvasPos(e).x);
+      return;
     }
+
     if (state.mouse.locked) {
-      // Con pointer lock usamos deltas; la sensibilidad escala el cursor virtual.
-      const sens = state.config.sensitivity;
+      // Con pointer lock usamos deltas; la sensibilidad de movimiento escala
+      // el cursor virtual que arrastra la nave.
+      const sens = state.config.moveSensitivity;
       state.mouse.x = clamp(state.mouse.x + e.movementX * sens, 0, W);
       state.mouse.y = clamp(state.mouse.y + e.movementY * sens, 0, H);
-      state.mouse.active = true;
     } else {
       const pos = canvasPos(e);
       state.mouse.x = clamp(pos.x, 0, W);
       state.mouse.y = clamp(pos.y, 0, H);
-      state.mouse.active = true;
+    }
+    state.mouse.active = true;
+
+    // Giro relativo (estilo FPS): el desplazamiento horizontal del mouse
+    // acumula ángulo con su propia sensibilidad.
+    const p = state.player;
+    if (state.screen === 'playing' && p && !state.gameOver && !state.win && p.exploding <= 0) {
+      p.angle += (e.movementX || 0) * CONFIG.MOUSE_ROTATE_RAD_PER_PX * state.config.rotateSensitivity;
     }
   });
   canvas.addEventListener('mouseleave', () => {
@@ -319,58 +497,64 @@
     if (!state.mouse.locked) state.mouse.active = false;
   });
   canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+  canvas.addEventListener('auxclick', (e) => e.preventDefault());
   canvas.addEventListener('mousedown', (e) => {
+    // Captura de asignación: cualquier botón del mouse es válido.
+    if (state.screen === 'settings' && state.capturing) {
+      e.preventDefault();
+      assignBinding(state.capturing, `Mouse${e.button}`);
+      return;
+    }
+
     // En partida, cualquier clic fija el mouse al canvas.
     if (state.screen === 'playing' && !state.mouse.locked) lockMouse();
+    e.preventDefault();
 
-    // La barra de sensibilidad se puede arrastrar con clic izquierdo.
+    // Las barras de sensibilidad se pueden arrastrar con clic izquierdo.
     if (state.screen === 'settings' && e.button === 0) {
       const pos = canvasPos(e);
-      const r = settingsSliderRect();
-      if (pos.x >= r.x - 8 && pos.x <= r.x + r.w + 8 && pos.y >= r.y - 10 && pos.y <= r.y + r.h + 10) {
-        state.draggingSensitivity = true;
-        state.settingsIndex = SETTINGS_ROWS.indexOf('sensitivity');
-        setSensitivityFromX(pos.x);
-        return;
+      const rows = selectableSettingsRows();
+      for (let i = 0; i < rows.length; i++) {
+        const row = rows[i];
+        if (row.type !== 'slider') continue;
+        const r = settingsSliderRect(row.key);
+        if (pos.x >= r.x - 10 && pos.x <= r.x + r.w + 10 && pos.y >= r.y - 10 && pos.y <= r.y + r.h + 10) {
+          state.settingsIndex = i;
+          state.draggingSlider = row.key;
+          setSensitivityFromX(row.key, pos.x);
+          return;
+        }
       }
     }
 
-    if (e.button !== 2 || state.screen !== 'playing') return;
-    const p = state.player;
-    if (!p || state.gameOver || state.win || p.exploding > 0) return;
-    e.preventDefault();
-    state.mouse.rightDown = true;
-    state.mouse.rightDownAt = performance.now();
-    state.mouse.rightActivated = false;
+    const token = `Mouse${e.button}`;
+    state.held.add(token);
+    const action = actionForToken(token);
+    if (action) handleActionPress(action);
   });
 
   window.addEventListener('mouseup', (e) => {
-    if (e.button === 0 && state.draggingSensitivity) {
-      state.draggingSensitivity = false;
+    if (e.button === 0 && state.draggingSlider) {
+      state.draggingSlider = null;
       saveConfig();
       return;
     }
-    if (e.button !== 2 || !state.mouse.rightDown) return;
-    const heldMs = performance.now() - state.mouse.rightDownAt;
-    const wasActivated = state.mouse.rightActivated;
-    resetRightButton();
-    if (wasActivated || heldMs >= RIGHT_HOLD_MS) return;
-    if (state.screen !== 'playing') return;
-    const p = state.player;
-    if (!p || state.gameOver || state.win || p.exploding > 0) return;
-    cycleAbility();
+    const token = `Mouse${e.button}`;
+    state.held.delete(token);
+    if (state.gesture.down && bindingFor('abilityGesture') === token) endAbilityGesture();
   });
 
   window.addEventListener('blur', () => {
-    resetRightButton();
-    if (state.draggingSensitivity) saveConfig();
-    state.draggingSensitivity = false;
+    state.held.clear();
+    resetAbilityGesture();
+    if (state.draggingSlider) saveConfig();
+    state.draggingSlider = null;
   });
 
-  function resetRightButton() {
-    state.mouse.rightDown = false;
-    state.mouse.rightDownAt = 0;
-    state.mouse.rightActivated = false;
+  function resetAbilityGesture() {
+    state.gesture.down = false;
+    state.gesture.downAt = 0;
+    state.gesture.activated = false;
   }
 
   function cycleAbility() {
@@ -379,27 +563,48 @@
     p.selectedAbility = (p.selectedAbility + 1) % p.abilities.length;
   }
 
-  // Mantener clic derecho activa al superar el umbral, sin esperar a soltar.
-  function updateRightHold() {
-    const m = state.mouse;
-    if (!m.rightDown || m.rightActivated) return;
+  // Gesto dual: mantener el botón activa la habilidad; un clic rápido cambia.
+  function startAbilityGesture() {
+    const p = state.player;
+    if (state.screen !== 'playing' || !p || state.gameOver || state.win || p.exploding > 0) return;
+    state.gesture.down = true;
+    state.gesture.downAt = performance.now();
+    state.gesture.activated = false;
+  }
+
+  function endAbilityGesture() {
+    if (!state.gesture.down) return;
+    const heldMs = performance.now() - state.gesture.downAt;
+    const wasActivated = state.gesture.activated;
+    resetAbilityGesture();
+    if (wasActivated || heldMs >= RIGHT_HOLD_MS) return;
+    if (state.screen !== 'playing') return;
+    const p = state.player;
+    if (!p || state.gameOver || state.win || p.exploding > 0) return;
+    cycleAbility();
+  }
+
+  // Mantener el botón activa al superar el umbral, sin esperar a soltar.
+  function updateAbilityGesture() {
+    const g = state.gesture;
+    if (!g.down || g.activated) return;
     const p = state.player;
     if (state.screen !== 'playing' || !p || state.gameOver || state.win || p.exploding > 0) {
-      resetRightButton();
+      resetAbilityGesture();
       return;
     }
-    if (performance.now() - m.rightDownAt >= RIGHT_HOLD_MS) {
+    if (performance.now() - g.downAt >= RIGHT_HOLD_MS) {
       activateSelectedAbility();
-      m.rightActivated = true;
+      g.activated = true;
     }
   }
 
   const MENU_ITEMS = ['Jugar', 'Niveles', 'Descansar', 'Configuración'];
 
-  function handleMenuKeys(code) {
-    if (code === state.config.keys.menuUp) state.menuIndex = (state.menuIndex + MENU_ITEMS.length - 1) % MENU_ITEMS.length;
-    if (code === state.config.keys.menuDown) state.menuIndex = (state.menuIndex + 1) % MENU_ITEMS.length;
-    if (code === state.config.keys.menuConfirm) {
+  function handleMenuAction(action) {
+    if (action === 'menuUp') state.menuIndex = (state.menuIndex + MENU_ITEMS.length - 1) % MENU_ITEMS.length;
+    if (action === 'menuDown') state.menuIndex = (state.menuIndex + 1) % MENU_ITEMS.length;
+    if (action === 'menuConfirm') {
       const choice = MENU_ITEMS[state.menuIndex];
       if (choice === 'Jugar') startLevel(state.currentLevel || 1);
       if (choice === 'Niveles') state.screen = 'levelSelect';
@@ -408,41 +613,38 @@
     }
   }
 
-  function handleLevelKeys(code) {
-    if (code === state.config.keys.menuUp) state.levelIndex = (state.levelIndex + state.levels.length - 1) % state.levels.length;
-    if (code === state.config.keys.menuDown) state.levelIndex = (state.levelIndex + 1) % state.levels.length;
-    if (code === state.config.keys.menuConfirm) {
+  function handleLevelAction(action) {
+    if (action === 'menuUp') state.levelIndex = (state.levelIndex + state.levels.length - 1) % state.levels.length;
+    if (action === 'menuDown') state.levelIndex = (state.levelIndex + 1) % state.levels.length;
+    if (action === 'menuConfirm') {
       const lvl = state.levels[state.levelIndex];
       if (lvl && lvl.unlocked) startLevel(lvl.id);
     }
-    if (code === state.config.keys.menuBack || code === 'Backspace') state.screen = 'menu';
+    if (action === 'menuBack') state.screen = 'menu';
   }
 
-  function handleSettingsKey(code) {
-    if (state.capturing) {
-      assignKey(state.capturing, code);
-      return;
-    }
+  function handleSettingsAction(action) {
+    const rows = selectableSettingsRows();
+    const row = rows[state.settingsIndex];
+    if (!row) return;
 
-    const row = SETTINGS_ROWS[state.settingsIndex];
-    if (row === 'sensitivity' && code === 'ArrowLeft') { adjustSensitivity(-1); return; }
-    if (row === 'sensitivity' && code === 'ArrowRight') { adjustSensitivity(1); return; }
-
-    if (code === state.config.keys.menuUp) {
-      state.settingsIndex = (state.settingsIndex + SETTINGS_ROWS.length - 1) % SETTINGS_ROWS.length;
+    if (action === 'menuUp') {
+      state.settingsIndex = (state.settingsIndex + rows.length - 1) % rows.length;
+      ensureSettingsVisible();
       return;
     }
-    if (code === state.config.keys.menuDown) {
-      state.settingsIndex = (state.settingsIndex + 1) % SETTINGS_ROWS.length;
+    if (action === 'menuDown') {
+      state.settingsIndex = (state.settingsIndex + 1) % rows.length;
+      ensureSettingsVisible();
       return;
     }
-    if (code === state.config.keys.menuConfirm) {
-      if (ACTION_ORDER.includes(row)) state.capturing = row;
-      else if (row === 'reset') resetConfig();
-      else if (row === 'back') { saveConfig(); goMenu(); }
+    if (action === 'menuConfirm') {
+      if (row.type === 'binding') state.capturing = row.action;
+      else if (row.type === 'action' && row.action === 'reset') resetConfig();
+      else if (row.type === 'action' && row.action === 'back') { saveConfig(); goMenu(); }
       return;
     }
-    if (code === state.config.keys.menuBack || code === 'Backspace') {
+    if (action === 'menuBack') {
       saveConfig();
       goMenu();
     }
@@ -637,7 +839,7 @@
     const p = state.player;
     if (!p) return;
     if (state.gameOver || state.win) return;
-    updateRightHold();
+    updateAbilityGesture();
 
     if (p.exploding > 0) {
       p.exploding -= dt;
@@ -646,7 +848,7 @@
       if (p.exploding <= 0) {
         state.lives -= 1;
         if (state.lives <= 0) { state.gameOver = true; }
-        else { p.x = W * 0.2; p.y = H * 0.5; p.hp = p.maxHp; p.invuln = CONFIG.PLAYER_INVULN_TIME; p.blink = 0; p.exploding = 0; state.enemyBullets = []; resetRightButton(); }
+        else { p.x = W * 0.2; p.y = H * 0.5; p.hp = p.maxHp; p.invuln = CONFIG.PLAYER_INVULN_TIME; p.blink = 0; p.exploding = 0; state.enemyBullets = []; resetAbilityGesture(); }
       }
       return;
     }
@@ -654,8 +856,18 @@
     const mods = window.GamePowers ? window.GamePowers.getModifiers() : { speedMul: 1, doubleShot: false, shieldActive: false, effects: {} };
 
     const speed = CONFIG.PLAYER_SPEED * mods.speedMul;
-    if (state.mouse.active) {
-      // Movimiento con mouse: la nave sigue al cursor.
+    // Movimiento direccional (teclas o botones) tiene prioridad sobre el cursor.
+    const moveX = (isHeld('moveRight') ? 1 : 0) - (isHeld('moveLeft') ? 1 : 0);
+    const moveY = (isHeld('moveDown') ? 1 : 0) - (isHeld('moveUp') ? 1 : 0);
+    if (moveX !== 0 || moveY !== 0) {
+      const len = Math.hypot(moveX, moveY) || 1;
+      p.x = clamp(p.x + (moveX / len) * speed * dt, p.r + 10, W - p.r - 10);
+      p.y = clamp(p.y + (moveY / len) * speed * dt, p.r + 10, H - p.r - 10);
+      // Sincroniza el objetivo del cursor con la nave para evitar saltos al soltar.
+      state.mouse.x = p.x;
+      state.mouse.y = p.y;
+    } else if (state.mouse.active) {
+      // Movimiento con mouse: la nave sigue al cursor virtual.
       const dx = state.mouse.x - p.x;
       const dy = state.mouse.y - p.y;
       const d = Math.hypot(dx, dy);
@@ -664,14 +876,14 @@
         p.x = clamp(p.x + (dx / d) * step, p.r + 10, W - p.r - 10);
         p.y = clamp(p.y + (dy / d) * step, p.r + 10, H - p.r - 10);
       }
-      // Apuntado: el triángulo rota hacia el mouse.
-      const ax = state.mouse.x - p.x;
-      const ay = state.mouse.y - p.y;
-      if (Math.hypot(ax, ay) > 1) p.angle = Math.atan2(ay, ax);
     }
+    // Giro con teclas/botones (el mouse gira en mousemove de forma relativa).
+    const turn = CONFIG.PLAYER_TURN_SPEED * dt;
+    if (isHeld('rotateLeft')) p.angle -= turn;
+    if (isHeld('rotateRight')) p.angle += turn;
 
     p.fireCooldown -= dt;
-    if (state.keys[state.config.keys.shoot] && p.fireCooldown <= 0) { shootPlayer(mods.doubleShot); p.fireCooldown = CONFIG.PLAYER_FIRE_DELAY; }
+    if (isHeld('shoot') && p.fireCooldown <= 0) { shootPlayer(mods.doubleShot); p.fireCooldown = CONFIG.PLAYER_FIRE_DELAY; }
     if (p.invuln > 0) { p.invuln -= dt; p.blink += dt * 12; }
 
     // Spawns
@@ -1115,19 +1327,21 @@
       ctx.fillStyle = '#e8eefc'; const name = slot && slot.name ? slot.name : 'Vacio'; ctx.fillText(`${i + 1}. ${name}`, x + 34, slotY + 24);
     }
     ctx.fillStyle = '#b9c7e6'; ctx.font = '12px Arial'; ctx.textAlign = 'center';
-    const k = state.config.keys;
-    ctx.fillText(`Mouse mover/apuntar | ${keyLabel(k.shoot)}: disparo | ${keyLabel(k.changeAbility)}: cambiar | ${keyLabel(k.activateAbility)}: activar | ${keyLabel(k.menu)}: menú | Clic der. rápido/mantenido`, W / 2, slotY - 8);
+    const k = state.config.bindings;
+    const moveKeys = ['moveUp', 'moveLeft', 'moveDown', 'moveRight'].map((a) => bindingLabel(k[a])).join('/');
+    ctx.fillText(`Mover: ${moveKeys} o mouse | Girar: ${bindingLabel(k.rotateLeft)}/${bindingLabel(k.rotateRight)} | ${bindingLabel(k.shoot)}: disparo | ${bindingLabel(k.changeAbility)}: cambiar | ${bindingLabel(k.activateAbility)}: activar`, W / 2, slotY - 22);
+    ctx.fillText(`${bindingLabel(k.abilityGesture)}: rápido cambia / mantener activa | ${bindingLabel(k.menu)}: menú | Reasigna todo en Configuración`, W / 2, slotY - 8);
     ctx.textAlign = 'left';
 
     if (state.gameOver) {
       ctx.fillStyle = 'rgba(0,0,0,0.55)'; ctx.fillRect(0, 0, W, H);
       ctx.fillStyle = '#ff8a8a'; ctx.font = '48px Arial'; ctx.textAlign = 'center'; ctx.fillText('GAME OVER', W / 2, H / 2 - 10);
-      ctx.fillStyle = '#fff'; ctx.font = '20px Arial'; ctx.fillText(`${keyLabel(state.config.keys.menuConfirm)} o ${keyLabel(state.config.keys.menu)} para volver al menú`, W / 2, H / 2 + 30);
+      ctx.fillStyle = '#fff'; ctx.font = '20px Arial'; ctx.fillText(`${bindingLabel(k.menuConfirm)} o ${bindingLabel(k.menu)} para volver al menú`, W / 2, H / 2 + 30);
     }
     if (state.win) {
       ctx.fillStyle = 'rgba(0,0,0,0.45)'; ctx.fillRect(0, 0, W, H);
       ctx.fillStyle = '#8dffb0'; ctx.font = '48px Arial'; ctx.textAlign = 'center'; ctx.fillText('VICTORIA', W / 2, H / 2 - 10);
-      ctx.fillStyle = '#fff'; ctx.font = '20px Arial'; ctx.fillText(`Derrotaste al jefe. ${keyLabel(state.config.keys.menuConfirm)} o ${keyLabel(state.config.keys.menu)} para menú`, W / 2, H / 2 + 30);
+      ctx.fillStyle = '#fff'; ctx.font = '20px Arial'; ctx.fillText(`Derrotaste al jefe. ${bindingLabel(k.menuConfirm)} o ${bindingLabel(k.menu)} para menú`, W / 2, H / 2 + 30);
     }
   }
 
@@ -1152,86 +1366,123 @@
     }
 
     ctx.font = '16px Arial'; ctx.fillStyle = '#9fb2d9';
-    ctx.fillText(`${keyLabel(state.config.keys.menuUp)}/${keyLabel(state.config.keys.menuDown)} mover | ${keyLabel(state.config.keys.menuConfirm)} seleccionar`, W / 2, 470);
+    ctx.fillText(`${bindingLabel(bindingFor('menuUp'))}/${bindingLabel(bindingFor('menuDown'))} mover | ${bindingLabel(bindingFor('menuConfirm'))} seleccionar`, W / 2, 470);
     ctx.fillText(`HP nave: ${state.player ? state.player.hp : CONFIG.PLAYER_MAX_HP}/${CONFIG.PLAYER_MAX_HP}`, W / 2, 500);
     ctx.fillText('Descansar recupera la vida al maximo', W / 2, 530);
   }
 
-  function drawSettings() {
-    drawBackground();
-    const slider = settingsSliderRect();
+  function drawSettingsRow(item, y, selected) {
+    const row = item.row;
 
-    ctx.fillStyle = '#e8eefc';
-    ctx.font = '42px Arial';
-    ctx.textAlign = 'center';
-    ctx.fillText('CONFIGURACIÓN', W / 2, 100);
-    ctx.font = '14px Arial';
-    ctx.fillStyle = '#9fb2d9';
-    ctx.fillText('Confirmar en una acción: presiona una tecla | ←/→ o arrastra la barra: sensibilidad', W / 2, 128);
-
-    ctx.textAlign = 'left';
-    for (let i = 0; i < SETTINGS_ROWS.length; i++) {
-      const row = SETTINGS_ROWS[i];
-      const y = SETTINGS_Y0 + i * SETTINGS_ROW_H;
-      const selected = i === state.settingsIndex;
-      ctx.fillStyle = selected ? '#1f3a5a' : '#141c28';
-      ctx.fillRect(SETTINGS_BOX_X, y, SETTINGS_BOX_W, 30);
-      ctx.strokeStyle = selected ? '#7fd7ff' : '#5a6a80';
-      ctx.lineWidth = selected ? 2 : 1;
-      ctx.strokeRect(SETTINGS_BOX_X, y, SETTINGS_BOX_W, 30);
-
-      ctx.font = '18px Arial';
-      ctx.fillStyle = selected ? '#ffffff' : '#d6e2fb';
-      let label;
-      if (ACTION_ORDER.includes(row)) label = ACTION_LABELS[row];
-      else if (row === 'sensitivity') label = 'Sensibilidad del ratón';
-      else if (row === 'reset') label = 'Restablecer valores';
-      else label = 'Volver';
-      ctx.fillText(label, SETTINGS_BOX_X + 18, y + 21);
-
-      ctx.font = '16px Arial';
-      ctx.textAlign = 'right';
-      if (ACTION_ORDER.includes(row)) {
-        const capturing = selected && state.capturing === row;
-        ctx.fillStyle = capturing ? '#ffd34d' : '#b9c7e6';
-        ctx.fillText(
-          capturing ? 'Presiona una tecla…' : keyLabel(state.config.keys[row]),
-          SETTINGS_BOX_X + SETTINGS_BOX_W - 18,
-          y + 21
-        );
-      } else if (row === 'sensitivity') {
-        ctx.fillStyle = '#b9c7e6';
-        ctx.fillText(`${state.config.sensitivity.toFixed(2)}x`, slider.x - 12, y + 21);
-      } else {
-        ctx.fillStyle = '#b9c7e6';
-        ctx.fillText(keyLabel(state.config.keys.menuConfirm), SETTINGS_BOX_X + SETTINGS_BOX_W - 18, y + 21);
-      }
+    // Cabecera de sección: no es seleccionable.
+    if (row.type === 'header') {
       ctx.textAlign = 'left';
+      ctx.font = 'bold 13px Arial';
+      ctx.fillStyle = '#7fd7ff';
+      ctx.fillText(row.label.toUpperCase(), SETTINGS_BOX_X + 6, y + 17);
+      ctx.strokeStyle = '#243a5c';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(SETTINGS_BOX_X + 6, y + 23);
+      ctx.lineTo(SETTINGS_BOX_X + SETTINGS_BOX_W - 6, y + 23);
+      ctx.stroke();
+      return;
     }
 
-    // Barra de sensibilidad (la puede arrastrar el usuario).
-    const ratio = (state.config.sensitivity - SENS_MIN) / (SENS_MAX - SENS_MIN);
-    ctx.fillStyle = '#0b1424';
-    ctx.fillRect(slider.x, slider.y, slider.w, slider.h);
-    ctx.fillStyle = '#66cfff';
-    ctx.fillRect(slider.x, slider.y, slider.w * ratio, slider.h);
-    ctx.strokeStyle = '#7fd7ff';
-    ctx.lineWidth = 1;
-    ctx.strokeRect(slider.x, slider.y, slider.w, slider.h);
-    ctx.fillStyle = '#ffffff';
+    const boxH = SETTINGS_ROW_H - 4;
+    ctx.fillStyle = selected ? '#1f3a5a' : '#141c28';
+    ctx.fillRect(SETTINGS_BOX_X, y + 2, SETTINGS_BOX_W, boxH);
+    ctx.strokeStyle = selected ? '#7fd7ff' : '#5a6a80';
+    ctx.lineWidth = selected ? 2 : 1;
+    ctx.strokeRect(SETTINGS_BOX_X, y + 2, SETTINGS_BOX_W, boxH);
+
+    const label = row.type === 'binding' ? ACTION_LABELS[row.action] : row.label;
+    ctx.font = '17px Arial';
+    ctx.fillStyle = selected ? '#ffffff' : '#d6e2fb';
+    ctx.textAlign = 'left';
+    ctx.fillText(label, SETTINGS_BOX_X + 18, y + 22);
+
+    ctx.font = '15px Arial';
+    if (row.type === 'binding') {
+      const capturing = selected && state.capturing === row.action;
+      ctx.textAlign = 'right';
+      ctx.fillStyle = capturing ? '#ffd34d' : '#b9c7e6';
+      ctx.fillText(
+        capturing ? 'Presiona tecla/botón…' : bindingLabel(bindingFor(row.action)),
+        SETTINGS_BOX_X + SETTINGS_BOX_W - 18,
+        y + 22
+      );
+    } else if (row.type === 'slider') {
+      const r = settingsSliderRect(row.key);
+      const ratio = (state.config[row.key] - SENS_MIN) / (SENS_MAX - SENS_MIN);
+      ctx.fillStyle = '#0b1424';
+      ctx.fillRect(r.x, r.y, r.w, r.h);
+      ctx.fillStyle = '#66cfff';
+      ctx.fillRect(r.x, r.y, r.w * ratio, r.h);
+      ctx.strokeStyle = '#7fd7ff';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(r.x, r.y, r.w, r.h);
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(r.x + r.w * ratio, r.y + r.h / 2, 7, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.textAlign = 'right';
+      ctx.fillStyle = '#b9c7e6';
+      ctx.fillText(`${state.config[row.key].toFixed(2)}x`, SETTINGS_BOX_X + SETTINGS_BOX_W - 18, y + 22);
+    } else {
+      ctx.textAlign = 'right';
+      ctx.fillStyle = '#b9c7e6';
+      ctx.fillText(bindingLabel(bindingFor('menuConfirm')), SETTINGS_BOX_X + SETTINGS_BOX_W - 18, y + 22);
+    }
+    ctx.textAlign = 'left';
+  }
+
+  function drawSettings() {
+    drawBackground();
+
+    ctx.fillStyle = '#e8eefc';
+    ctx.font = '40px Arial';
+    ctx.textAlign = 'center';
+    ctx.fillText('CONFIGURACIÓN', W / 2, 92);
+    ctx.font = '14px Arial';
+    ctx.fillStyle = '#9fb2d9';
+    ctx.fillText('Confirmar en una acción: presiona una tecla o botón | ←/→ o arrastra la barra: sensibilidad', W / 2, 120);
+
+    const rows = selectableSettingsRows();
+    const selectedRow = rows[state.settingsIndex] || null;
+    const viewH = SETTINGS_VIEW.bottom - SETTINGS_VIEW.top;
+
+    // Lista desplazable: solo se dibuja lo que cae dentro de la ventana.
+    ctx.save();
     ctx.beginPath();
-    ctx.arc(slider.x + slider.w * ratio, slider.y + slider.h / 2, 8, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = '#0b1424';
-    ctx.stroke();
+    ctx.rect(SETTINGS_BOX_X - 16, SETTINGS_VIEW.top - 4, SETTINGS_BOX_W + 40, viewH + 8);
+    ctx.clip();
+    for (const item of SETTINGS_LAYOUT.items) {
+      const y = SETTINGS_VIEW.top + item.y - state.settingsScroll;
+      if (y + item.h < SETTINGS_VIEW.top - 4 || y > SETTINGS_VIEW.bottom + 4) continue;
+      drawSettingsRow(item, y, item.row === selectedRow);
+    }
+    ctx.restore();
+
+    // Barra de desplazamiento.
+    const maxScroll = settingsMaxScroll();
+    if (maxScroll > 0) {
+      const barX = SETTINGS_BOX_X + SETTINGS_BOX_W + 10;
+      ctx.fillStyle = '#101a2c';
+      ctx.fillRect(barX, SETTINGS_VIEW.top, 6, viewH);
+      const thumbH = Math.max(28, viewH * (viewH / SETTINGS_LAYOUT.total));
+      const thumbY = SETTINGS_VIEW.top + (viewH - thumbH) * (state.settingsScroll / maxScroll);
+      ctx.fillStyle = '#3f5a80';
+      ctx.fillRect(barX, thumbY, 6, thumbH);
+    }
 
     ctx.textAlign = 'center';
     ctx.font = '16px Arial';
     ctx.fillStyle = state.capturing ? '#ffd34d' : '#9fb2d9';
     if (state.capturing) {
-      ctx.fillText(`Capturando ${ACTION_LABELS[state.capturing]}: presiona una tecla (${keyLabel(state.config.keys.menuBack)} cancela)`, W / 2, 558);
+      ctx.fillText(`Capturando ${ACTION_LABELS[state.capturing]}: presiona una tecla o botón (${keyLabel('Escape')} cancela)`, W / 2, H - 46);
     } else {
-      ctx.fillText(`${keyLabel(state.config.keys.menuUp)}/${keyLabel(state.config.keys.menuDown)} mover | ${keyLabel(state.config.keys.menuConfirm)} editar | ${keyLabel(state.config.keys.menuBack)} volver`, W / 2, 558);
+      ctx.fillText(`${bindingLabel(bindingFor('menuUp'))}/${bindingLabel(bindingFor('menuDown'))} mover | ${bindingLabel(bindingFor('menuConfirm'))} editar | ${bindingLabel(bindingFor('menuBack'))} volver`, W / 2, H - 46);
     }
     ctx.textAlign = 'left';
   }
@@ -1253,7 +1504,7 @@
       ctx.fillText(`${lvl.name}${lvl.unlocked ? '' : ' (bloqueado)'}`, W / 2, y);
     }
     ctx.font = '16px Arial'; ctx.fillStyle = '#9fb2d9';
-    ctx.fillText(`${keyLabel(state.config.keys.menuConfirm)}: jugar nivel | ${keyLabel(state.config.keys.menuBack)}: volver`, W / 2, 500);
+    ctx.fillText(`${bindingLabel(bindingFor('menuConfirm'))}: jugar nivel | ${bindingLabel(bindingFor('menuBack'))}: volver`, W / 2, 500);
   }
 
   // Retícula virtual del mouse (visible cuando el puntero está confinado).
