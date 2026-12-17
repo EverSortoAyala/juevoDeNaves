@@ -45,14 +45,16 @@ Juego de naves en HTML5, sin frameworks (sin React, Node, Bun).
 
 ## Poderes (caen en bolitas, se activan al tocar)
 - Definidos en `powers.js` (archivo separado).
-- Probabilidad al soltar un poder: salud 10%, escudo 50%, disparos 20%, velocidad 20%.
+- Cada poder tiene forma, color y palpitación propias: cruz verde (salud), escudo cian (escudo), doble proyectil ámbar (disparos), rayo magenta (velocidad) y tres naves violetas (Nave ×3). El mismo icono se muestra en los slots de habilidad.
+- Probabilidad al soltar un poder: salud 10%, escudo 35%, disparos 20%, velocidad 20%, nave ×3 15%.
 - `Salud`: recupera HP.
 - `Escudo`: invulnerabilidad temporal.
 - `Disparos`: disparo doble temporal.
 - `Velocidad`: aumenta la velocidad temporal.
+- `Nave ×3`: poder temporal (8 s); aparecen dos naves escolta que siguen el apuntado y disparan junto a la nave principal. Solo la nave principal recibe daño. Se combina con `Disparos` (cada nave dispara doble).
 
 ## Indicador de habilidades (marco del juego)
-- El tiempo restante de `Escudo`, `Disparos` y `Velocidad` se muestra en el marco del canvas, sin textos dentro del área de juego.
+- El tiempo restante de `Escudo`, `Disparos`, `Velocidad` y `Nave ×3` se muestra en el marco del canvas, sin textos dentro del área de juego.
 - Al activarse una habilidad, la punta inferior izquierda se enciende como una mecha y avanza por abajo, derecha y arriba hasta la esquina superior izquierda.
 - El color cambia con el tiempo restante: verde (>60%), amarillo (30%-60%) y rojo (<30%).
 - Si hay varias habilidades temporales activas, el marco muestra la que acaba primero. `Salud` es instantánea y no usa el marco.

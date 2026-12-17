@@ -595,20 +595,58 @@
   }
 
   // --- Disparos ---
-  function shootPlayer(doubleShot = false) {
-    const p = state.player;
-    const dmg = CONFIG.PLAYER_BULLET_DMG;
-    const ang = p.angle || 0;
-    const cos = Math.cos(ang);
-    const sin = Math.sin(ang);
+  // Posiciones de las dos naves escolta del poder Nave x3 (detras y a los lados segun el apuntado).
+  const ESCORT_SCALE = 0.72;
+  function getEscortPositions(p) {
+    const angle = p.angle || 0;
+    const sideX = -Math.sin(angle);
+    const sideY = Math.cos(angle);
+    const backX = -Math.cos(angle) * 12;
+    const backY = -Math.sin(angle) * 12;
+    const spread = 34;
+    return [1, -1].map((side) => ({
+      x: clamp(p.x + sideX * spread * side + backX, 12, W - 12),
+      y: clamp(p.y + sideY * spread * side + backY, 12, H - 12),
+    }));
+  }
+
+  function firePlayerBullet(x, y, angle, nose, sideOffset) {
     const speed = CONFIG.PLAYER_BULLET_SPEED;
-    const nose = p.r + 8;
+    const cos = Math.cos(angle);
+    const sin = Math.sin(angle);
+    const px = -sin * sideOffset;
+    const py = cos * sideOffset;
+    state.bullets.push({
+      x: x + cos * nose + px,
+      y: y + sin * nose + py,
+      vx: cos * speed,
+      vy: sin * speed,
+      r: 4,
+      dmg: CONFIG.PLAYER_BULLET_DMG,
+    });
+  }
+
+  function fireShipVolley(x, y, angle, nose, doubleShot) {
     if (doubleShot) {
-      const px = -sin * 6; const py = cos * 6;
-      state.bullets.push({ x: p.x + cos * nose + px, y: p.y + sin * nose + py, vx: cos * speed, vy: sin * speed, r: 4, dmg });
-      state.bullets.push({ x: p.x + cos * nose - px, y: p.y + sin * nose - py, vx: cos * speed, vy: sin * speed, r: 4, dmg });
+      firePlayerBullet(x, y, angle, nose, 6);
+      firePlayerBullet(x, y, angle, nose, -6);
     } else {
-      state.bullets.push({ x: p.x + cos * nose, y: p.y + sin * nose, vx: cos * speed, vy: sin * speed, r: 4, dmg });
+      firePlayerBullet(x, y, angle, nose, 0);
+    }
+  }
+
+  function shootPlayer(mods = {}) {
+    const p = state.player;
+    if (!p) return;
+    const angle = p.angle || 0;
+    const doubleShot = !!mods.doubleShot;
+    const nose = p.r + 8;
+    fireShipVolley(p.x, p.y, angle, nose, doubleShot);
+    if (mods.tripleShips) {
+      // Cada escolta dispara desde su posicion con el mismo patron que la nave principal.
+      for (const e of getEscortPositions(p)) {
+        fireShipVolley(e.x, e.y, angle, nose * ESCORT_SCALE, doubleShot);
+      }
     }
   }
   function shootEnemy(entity, speed = 260, dmg = 1) {
@@ -651,7 +689,7 @@
       return;
     }
 
-    const mods = window.GamePowers ? window.GamePowers.getModifiers() : { speedMul: 1, doubleShot: false, shieldActive: false, effects: {} };
+    const mods = window.GamePowers ? window.GamePowers.getModifiers() : { speedMul: 1, doubleShot: false, tripleShips: false, shieldActive: false, effects: {} };
 
     const speed = CONFIG.PLAYER_SPEED * mods.speedMul;
     if (state.mouse.active) {
@@ -671,7 +709,7 @@
     }
 
     p.fireCooldown -= dt;
-    if (state.keys[state.config.keys.shoot] && p.fireCooldown <= 0) { shootPlayer(mods.doubleShot); p.fireCooldown = CONFIG.PLAYER_FIRE_DELAY; }
+    if (state.keys[state.config.keys.shoot] && p.fireCooldown <= 0) { shootPlayer(mods); p.fireCooldown = CONFIG.PLAYER_FIRE_DELAY; }
     if (p.invuln > 0) { p.invuln -= dt; p.blink += dt * 12; }
 
     // Spawns
@@ -906,19 +944,41 @@
     for (let i = 0; i < 70; i++) { const x = (i * 97) % W; const y = (i * 53) % H; ctx.fillRect(x, y, 2, 2); }
   }
 
+  function drawShipShapeAt(x, y, angle, scale, r, bodyColor, alpha) {
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.translate(x, y);
+    ctx.rotate(angle || 0);
+    ctx.scale(scale, scale);
+    ctx.fillStyle = bodyColor;
+    ctx.beginPath(); ctx.moveTo(r + 8, 0); ctx.lineTo(-r, -r * 0.8); ctx.lineTo(-r * 0.5, 0); ctx.lineTo(-r, r * 0.8); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#f4fbff'; ctx.fillRect(-4, -4, 10, 8);
+    ctx.restore();
+  }
+
   function drawPlayer() {
     const p = state.player;
     if (!p || p.exploding > 0) return;
     if (p.invuln > 0 && Math.floor(p.blink) % 2 === 0) return;
-    const mods = window.GamePowers ? window.GamePowers.getModifiers() : { shieldActive: false };
+    const mods = window.GamePowers ? window.GamePowers.getModifiers() : { shieldActive: false, tripleShips: false };
     const pct = p.maxHp > 0 ? p.hp / p.maxHp : 0;
     let bodyColor = '#4dff88'; if (pct <= 0.3) bodyColor = '#ff5d5d'; else if (pct <= 0.6) bodyColor = '#ffd34d';
-    ctx.save(); ctx.translate(p.x, p.y);
-    if (mods.shieldActive) { ctx.strokeStyle = '#66cfff'; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(0, 0, p.r + 8, 0, Math.PI * 2); ctx.stroke(); }
-    ctx.rotate(p.angle || 0);
-    ctx.fillStyle = bodyColor; ctx.beginPath(); ctx.moveTo(p.r + 8, 0); ctx.lineTo(-p.r, -p.r * 0.8); ctx.lineTo(-p.r * 0.5, 0); ctx.lineTo(-p.r, p.r * 0.8); ctx.closePath(); ctx.fill();
-    ctx.fillStyle = '#f4fbff'; ctx.fillRect(-4, -4, 10, 8);
-    ctx.restore();
+
+    // Poder Nave x3: dos escoltas que siguen el apuntado y disparan junto a la principal.
+    // Son solo visuales y de fuego: no reciben dano ni tienen vida propia.
+    if (mods.tripleShips) {
+      for (const e of getEscortPositions(p)) {
+        drawShipShapeAt(e.x, e.y, p.angle, ESCORT_SCALE, p.r, bodyColor, 0.85);
+      }
+    }
+
+    if (mods.shieldActive) {
+      ctx.save();
+      ctx.strokeStyle = '#66cfff'; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(p.x, p.y, p.r + 8, 0, Math.PI * 2); ctx.stroke();
+      ctx.restore();
+    }
+    drawShipShapeAt(p.x, p.y, p.angle, 1, p.r, bodyColor, 1);
   }
 
   function drawBullets() {
@@ -1111,7 +1171,11 @@
       const x = startX + i * (slotW + 10); const isSel = i === selected; const slot = slots[i];
       ctx.fillStyle = isSel ? '#1f3a5a' : '#141c28'; ctx.fillRect(x, slotY, slotW, slotH);
       ctx.strokeStyle = isSel ? '#7fd7ff' : (slot ? slot.color : '#5a6a80'); ctx.lineWidth = isSel ? 2 : 1; ctx.strokeRect(x, slotY, slotW, slotH);
-      if (slot && slot.color) { ctx.fillStyle = slot.color; ctx.beginPath(); ctx.arc(x + 18, slotY + slotH / 2, 8, 0, Math.PI * 2); ctx.fill(); }
+      if (slot && slot.type && window.GamePowers && typeof window.GamePowers.drawIcon === 'function') {
+        window.GamePowers.drawIcon(ctx, slot.type, x + 20, slotY + slotH / 2, 9, performance.now() / 1000, i * 1.3, isSel ? 0.8 : 0.5);
+      } else if (slot && slot.color) {
+        ctx.fillStyle = slot.color; ctx.beginPath(); ctx.arc(x + 18, slotY + slotH / 2, 8, 0, Math.PI * 2); ctx.fill();
+      }
       ctx.fillStyle = '#e8eefc'; const name = slot && slot.name ? slot.name : 'Vacio'; ctx.fillText(`${i + 1}. ${name}`, x + 34, slotY + 24);
     }
     ctx.fillStyle = '#b9c7e6'; ctx.font = '12px Arial'; ctx.textAlign = 'center';
