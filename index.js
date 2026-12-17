@@ -60,6 +60,8 @@
   const state = {
     screen: 'menu', // menu | levelSelect | settings | playing
     menuIndex: 0,
+    menuX: W / 2 - 160,
+    menuY: 240,
     levelIndex: 0,
     config: loadConfig(),
     settingsIndex: 0,
@@ -74,6 +76,9 @@
       x: W * 0.2, y: H * 0.5, active: false, locked: false,
       rightDown: false, rightDownAt: 0, rightActivated: false,
     },
+    // Posición y arrastre del menú
+    menuDragging: false,
+    menuDragStart: { x: 0, y: 0 },
     player: null,
     bullets: [],
     enemyBullets: [],
@@ -298,6 +303,15 @@
   document.addEventListener('pointerlockerror', () => { state.mouse.locked = false; });
 
   canvas.addEventListener('mousemove', (e) => {
+    if (state.menuDragging && state.screen === 'menu') {
+      const sens = state.config.sensitivity;
+      // Calcular cuánto se movió el mouse desde que se empezó el arrastre
+      const deltaX = e.clientX - state.menuDragStart.x;
+      const deltaY = e.clientY - state.menuDragStart.y;
+      // Aplicar sensibilidad: el menú se mueve delta * sensibilidad píxeles
+      state.menuX = clamp(state.menuPosAtStart.x + deltaX * sens, 0, W - 320);
+      state.menuY = clamp(state.menuPosAtStart.y + deltaY * sens, 0, H - 4 * 60 - 80);
+    }
     if (state.screen === 'settings' && state.draggingSensitivity) {
       setSensitivityFromX(canvasPos(e).x);
     }
@@ -335,6 +349,23 @@
       }
     }
 
+    // Manejo de arrastre del menú (solo en pantalla de menú)
+    if (state.screen === 'menu') {
+      const clickX = e.clientX;
+      const clickY = e.clientY;
+      // Verificar si el clic está dentro del rectángulo del menú (título + items)
+      // El menú tiene 320 de ancho, empieza en menuX, y items van desde menuY
+      const menuRight = state.menuX + 320;
+      const menuBottom = state.menuY + 4 * 60 + 40; // título + 4 items * 60px + border
+      if (clickX >= state.menuX && clickX <= menuRight && clickY >= state.menuY && clickY <= menuBottom) {
+        state.menuDragging = true;
+        // Guardar posición absoluta del mouse y del menú al iniciar el arrastre
+        state.menuDragStart = { x: clickX, y: clickY };
+        state.menuPosAtStart = { x: state.menuX, y: state.menuY };
+      }
+      return;
+    }
+
     if (e.button !== 2 || state.screen !== 'playing') return;
     const p = state.player;
     if (!p || state.gameOver || state.win || p.exploding > 0) return;
@@ -348,6 +379,30 @@
     if (e.button === 0 && state.draggingSensitivity) {
       state.draggingSensitivity = false;
       saveConfig();
+      return;
+    }
+    // Si estaba arrastrando el menú, detener el arrastre
+    if (state.menuDragging) {
+      state.menuDragging = false;
+      // Si sueltamos sobre un ítem del menú, seleccionarlo
+      if (state.screen === 'menu') {
+        const mouseX = state.mouse.x;
+        const mouseY = state.mouse.y;
+        const items = MENU_ITEMS;
+        for (let i = 0; i < items.length; i++) {
+          const y = state.menuY + i * 60;
+          if (mouseX >= state.menuX && mouseX <= state.menuX + 320 && mouseY >= y && mouseY <= y + 40) {
+            state.menuIndex = i;
+            // Ejecutar la acción del ítem seleccionado
+            const choice = items[i];
+            if (choice === 'Jugar') startLevel(state.currentLevel || 1);
+            if (choice === 'Niveles') state.screen = 'levelSelect';
+            if (choice === 'Descansar') restAtMenu();
+            if (choice === 'Configuración') openSettings();
+            break;
+          }
+        }
+      }
       return;
     }
     if (e.button !== 2 || !state.mouse.rightDown) return;
@@ -1140,21 +1195,21 @@
 
     const items = MENU_ITEMS;
     for (let i = 0; i < items.length; i++) {
-      const y = 240 + i * 60;
+      const y = state.menuY + i * 60;
       const selected = i === state.menuIndex;
       ctx.fillStyle = selected ? '#1f3a5a' : '#141c28';
-      ctx.fillRect(W / 2 - 160, y - 32, 320, 44);
+      ctx.fillRect(state.menuX, y - 32, 320, 44);
       ctx.strokeStyle = selected ? '#7fd7ff' : '#5a6a80';
-      ctx.strokeRect(W / 2 - 160, y - 32, 320, 44);
+      ctx.strokeRect(state.menuX, y - 32, 320, 44);
       ctx.fillStyle = selected ? '#ffffff' : '#d6e2fb';
       ctx.font = '28px Arial';
-      ctx.fillText(items[i], W / 2, y);
+      ctx.fillText(items[i], state.menuX + 160, y);
     }
 
     ctx.font = '16px Arial'; ctx.fillStyle = '#9fb2d9';
-    ctx.fillText(`${keyLabel(state.config.keys.menuUp)}/${keyLabel(state.config.keys.menuDown)} mover | ${keyLabel(state.config.keys.menuConfirm)} seleccionar`, W / 2, 470);
-    ctx.fillText(`HP nave: ${state.player ? state.player.hp : CONFIG.PLAYER_MAX_HP}/${CONFIG.PLAYER_MAX_HP}`, W / 2, 500);
-    ctx.fillText('Descansar recupera la vida al maximo', W / 2, 530);
+    ctx.fillText(`${keyLabel(state.config.keys.menuUp)}/${keyLabel(state.config.keys.menuDown)} mover | ${keyLabel(state.config.keys.menuConfirm)} seleccionar`, state.menuX + 160, 470);
+    ctx.fillText(`HP nave: ${state.player ? state.player.hp : CONFIG.PLAYER_MAX_HP}/${CONFIG.PLAYER_MAX_HP}`, state.menuX + 160, 500);
+    ctx.fillText('Descansar recupera la vida al maximo', state.menuX + 160, 530);
   }
 
   function drawSettings() {
