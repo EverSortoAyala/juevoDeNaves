@@ -15,22 +15,25 @@ Juego de naves en HTML5, sin frameworks (sin React, Node, Bun).
 - Abrir `index.html` en el navegador (doble clic).
 
 ## Controles
-- `Mouse`: mover la nave y apuntar (el triángulo sigue al cursor). Clic en partida para fijar el mouse al canvas; `Esc` para liberarlo.
-- `Clic derecho rápido`: cambiar de habilidad (3 slots).
-- `Clic derecho mantenido`: activar la habilidad seleccionada.
-- Todas las teclas son configurables desde **Configuración**. Valores por defecto: `Espacio` disparo (continuo al mantener), `E` cambiar habilidad, `A` activar habilidad, `R` volver al menú, `↑`/`↓` navegar, `Enter` confirmar, `Esc` atrás.
+- `Mouse`: mueve la nave (cursor virtual con Pointer Lock) y gira el apuntado de forma relativa (estilo FPS). Clic en partida para fijar el mouse al canvas; `Esc` para liberarlo.
+- Movimiento direccional alternativo: `W`/`A`/`S`/`D` (tiene prioridad sobre el cursor) y giro con `←`/`→`.
+- `Espacio`: disparo (continuo al mantener). `E`: cambiar habilidad. `F`: activar habilidad.
+- `Clic derecho` (acción "Habilidad (rápido/mantenido)"): clic rápido cambia de habilidad; mantener activa la seleccionada.
+- `R`: volver al menú. Navegación del menú: `↑`/`↓`, `Enter` confirmar, `Esc` atrás.
+- Todas las acciones se pueden reasignar a una tecla o a un botón del mouse (izquierdo, medio, derecho, atrás y adelante) desde **Configuración**.
 
 ## Menú
 - Opciones: **Jugar**, **Niveles**, **Descansar**, **Configuración**.
 - **Descansar** recupera la HP de la nave al máximo.
 
 ## Configuración
-- Pantalla donde el jugador elige la tecla de cada acción: disparar, cambiar habilidad, activar habilidad, volver al menú y navegación del menú (arriba, abajo, confirmar y atrás).
-- Para reasignar: seleccionar la acción con arriba/abajo y presionar Confirmar; luego presionar la tecla deseada. `Esc` cancela la captura.
-- Si una tecla ya estaba asignada a otra acción, se intercambian para evitar duplicados.
-- **Sensibilidad del ratón**: barra ajustable con `←`/`→` o arrastrándola con clic izquierdo (rango `0.25x` a `2.50x`). Afecta al cursor virtual con Pointer Lock, por lo que cambia movimiento y puntería.
+- Pantalla con una lista desplazable de todas las acciones agrupadas en **Movimiento**, **Habilidades**, **Menú** y **Ratón**.
+- Para reasignar: seleccionar la acción con arriba/abajo y presionar Confirmar; luego presionar la tecla o el botón del mouse deseado. `Esc` cancela la captura.
+- Si una tecla o botón ya estaba asignado a otra acción, se intercambian para evitar duplicados.
+- **Sensibilidad de movimiento**: barra ajustable con `←`/`→` o arrastrándola con clic izquierdo (rango `0.25x` a `2.50x`). Escala el cursor virtual con Pointer Lock.
+- **Sensibilidad de rotación**: barra independiente (mismo rango) que escala el giro relativo de la nave con el movimiento horizontal del mouse.
 - **Restablecer valores** vuelve a los controles por defecto.
-- La configuración se guarda automáticamente en `localStorage`.
+- La configuración se guarda automáticamente en `localStorage` (migra automáticamente configuraciones anteriores).
 
 ## Reglas del juego
 - 3 vidas con invencibilidad temporal al reaparecer (parpadeo).
