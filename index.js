@@ -1,6 +1,7 @@
 /*
   Juego de Naves - logica principal (ES6 + Canvas)
-  Mouse: mueve la nave y gira el apuntado con sensibilidades separadas.
+  Mouse: mueve la nave de forma directa (desplazamiento relativo).
+  El giro usa una tecla configurable (por defecto Espacio) en pasos de 15°.
   Todas las acciones (movimiento, habilidades y menú) se asignan a una tecla
   o a un botón del mouse desde el menú Configuración.
 */
@@ -19,10 +20,13 @@
     SATELLITE_BASE_SPEED: 70,
     SATELLITE_SPEED_STEP: 20,
     PLAYER_TURN_SPEED: 3.2,           // rad/s al girar con teclas/botones
-    MOUSE_ROTATE_RAD_PER_PX: 0.0032,  // giro relativo por píxel de mouse a 1x
+    ROTATE_STEP_DEG: 15,              // giro por toque de la tecla de giro
+    ROTATE_HOLD_DELAY_MS: 260,        // espera antes de repetir al mantener
+    ROTATE_HOLD_REPEAT_MS: 90,        // intervalo entre pasos al mantener
   };
   CONFIG.BOSS_MAX_HP = CONFIG.PLAYER_MAX_HP * 4; // 2000
   const RIGHT_HOLD_MS = 250; // clic derecho rápido cambia; mantener activa
+  const MAX_ABILITY_STACK = 3; // copias máximas del mismo poder por casillero
 
   const SETTINGS_STORAGE_KEY = 'juegoNaves.config.v1';
   // Cada acción se guarda con el código de tecla (KeyboardEvent.code) o con un
@@ -34,7 +38,7 @@
     moveRight: 'KeyD',
     rotateLeft: 'ArrowLeft',
     rotateRight: 'ArrowRight',
-    shoot: 'Space',
+    rotateStep: 'Space',
     changeAbility: 'KeyE',
     activateAbility: 'KeyF',
     abilityGesture: 'Mouse2',
@@ -51,7 +55,7 @@
     moveRight: 'Mover derecha',
     rotateLeft: 'Girar izquierda',
     rotateRight: 'Girar derecha',
-    shoot: 'Disparar',
+    rotateStep: 'Girar 15°',
     changeAbility: 'Cambiar habilidad',
     activateAbility: 'Activar habilidad',
     abilityGesture: 'Habilidad (rápido/mantenido)',
@@ -62,8 +66,8 @@
     menuBack: 'Atrás',
   };
   const ACTION_GROUPS = [
-    { title: 'Movimiento', actions: ['moveUp', 'moveDown', 'moveLeft', 'moveRight', 'rotateLeft', 'rotateRight'] },
-    { title: 'Habilidades', actions: ['shoot', 'changeAbility', 'activateAbility', 'abilityGesture'] },
+    { title: 'Movimiento', actions: ['moveUp', 'moveDown', 'moveLeft', 'moveRight', 'rotateLeft', 'rotateRight', 'rotateStep'] },
+    { title: 'Habilidades', actions: ['changeAbility', 'activateAbility', 'abilityGesture'] },
     { title: 'Menú', actions: ['menu', 'menuUp', 'menuDown', 'menuConfirm', 'menuBack'] },
   ];
   const ACTION_ORDER = ACTION_GROUPS.flatMap((group) => group.actions);
@@ -83,7 +87,6 @@
     }
     rows.push({ type: 'header', label: 'Ratón' });
     rows.push({ type: 'slider', key: 'moveSensitivity', label: 'Sensibilidad de movimiento' });
-    rows.push({ type: 'slider', key: 'rotateSensitivity', label: 'Sensibilidad de rotación' });
     rows.push({ type: 'action', action: 'reset', label: 'Restablecer valores' });
     rows.push({ type: 'action', action: 'back', label: 'Volver' });
     return rows;
@@ -129,10 +132,13 @@
       { id: 1, name: 'Nivel 1 - Pirata Espacial', unlocked: true },
     ],
     held: new Set(), // teclas y botones del mouse presionados ahora mismo
-    // Mouse: posición virtual dentro del canvas. Con Pointer Lock el cursor no sale del canvas.
+    // Mouse: posición virtual para menús y deltas acumulados para mover la nave.
     mouse: {
-      x: W * 0.2, y: H * 0.5, active: false, locked: false,
+      x: W * 0.2, y: H * 0.5, active: false, locked: false, dx: 0, dy: 0,
     },
+    // Giro por pasos de la tecla configurable: primer toque y repetición al mantener.
+    rotateStepHeld: false,
+    rotateStepNextAt: 0,
     // Posición y arrastre del menú
     menuDragging: false,
     menuDragStart: { x: 0, y: 0 },
@@ -161,12 +167,14 @@
   const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
   const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 
+  // Wrap del escenario: al cruzar un borde, la posición reaparece en el opuesto.
+  const wrapCoord = (v, max) => ((v % max) + max) % max;
+
   // --- Configuración (asignaciones y sensibilidades) ---
   function defaultConfig() {
     return {
       bindings: { ...DEFAULT_BINDINGS },
       moveSensitivity: 1,
-      rotateSensitivity: 1,
     };
   }
 
@@ -199,7 +207,6 @@
       }
       if (typeof data.sensitivity === 'number') cfg.moveSensitivity = clampSensitivity(data.sensitivity);
       if (typeof data.moveSensitivity === 'number') cfg.moveSensitivity = clampSensitivity(data.moveSensitivity);
-      if (typeof data.rotateSensitivity === 'number') cfg.rotateSensitivity = clampSensitivity(data.rotateSensitivity);
       normalizeBindings(cfg.bindings, storedActions);
     } catch (_) {
       // localStorage puede estar bloqueado: se usan valores por defecto.
@@ -372,6 +379,7 @@
     state.spawnTimers = { asteroid: 1.4, satellite: 2.2, worm: 4.0, enemy: 4.5 };
     state.levelSpeedBonus = 0;
     resetAbilityGesture();
+    resetMouseMovement();
     if (window.GamePowers) window.GamePowers.reset();
   }
 
@@ -388,6 +396,7 @@
     state.player.exploding = 0;
     state.player.invuln = 0;
     state.screen = 'menu';
+    resetMouseMovement();
   }
 
   function goMenu() {
@@ -397,6 +406,15 @@
     state.capturing = null;
     state.draggingSlider = null;
     resetAbilityGesture();
+    resetMouseMovement();
+  }
+
+  // Limpia deltas de mouse y estado del giro por pasos al cambiar de pantalla.
+  function resetMouseMovement() {
+    state.mouse.dx = 0;
+    state.mouse.dy = 0;
+    state.rotateStepHeld = false;
+    state.rotateStepNextAt = 0;
   }
 
   // --- Entrada (teclado y botones del mouse) ---
@@ -486,9 +504,21 @@
       return;
     }
 
+    // En partida el mouse mueve la nave directamente: se acumulan los deltas
+    // (con Pointer Lock o con el cursor sobre el canvas) y update() los aplica.
+    if (state.screen === 'playing') {
+      const p = state.player;
+      if (p && !state.gameOver && !state.win && p.exploding <= 0) {
+        const sens = state.config.moveSensitivity;
+        state.mouse.dx += (e.movementX || 0) * sens;
+        state.mouse.dy += (e.movementY || 0) * sens;
+      }
+      state.mouse.active = true;
+      return;
+    }
+
     if (state.mouse.locked) {
-      // Con pointer lock usamos deltas; la sensibilidad de movimiento escala
-      // el cursor virtual que arrastra la nave.
+      // Fuera de partida el cursor virtual sigue usando deltas con Pointer Lock.
       const sens = state.config.moveSensitivity;
       state.mouse.x = clamp(state.mouse.x + e.movementX * sens, 0, W);
       state.mouse.y = clamp(state.mouse.y + e.movementY * sens, 0, H);
@@ -498,13 +528,6 @@
       state.mouse.y = clamp(pos.y, 0, H);
     }
     state.mouse.active = true;
-
-    // Giro relativo (estilo FPS): el desplazamiento horizontal del mouse
-    // acumula ángulo con su propia sensibilidad.
-    const p = state.player;
-    if (state.screen === 'playing' && p && !state.gameOver && !state.win && p.exploding <= 0) {
-      p.angle += (e.movementX || 0) * CONFIG.MOUSE_ROTATE_RAD_PER_PX * state.config.rotateSensitivity;
-    }
   });
   canvas.addEventListener('mouseleave', () => {
     // Si está bloqueado el puntero no debe "salir" lógicamente del canvas.
@@ -706,12 +729,22 @@
   }
 
   // --- Habilidades (slots) ---
+  // Cada casillero guarda hasta 3 copias del mismo poder; se activan una por una.
   function addAbilityToSlot(ability) {
     const p = state.player;
     if (!p) return;
+    // Si ya existe el mismo tipo, apila en un casillero que no esté lleno.
+    const stackIdx = p.abilities.findIndex((s) => s && s.type === ability.type && (s.count || 1) < MAX_ABILITY_STACK);
+    if (stackIdx !== -1) {
+      const slot = p.abilities[stackIdx];
+      slot.count = (slot.count || 1) + 1;
+      return;
+    }
+    // El tipo ya existe pero su stack está al máximo: no se supera el tope de 3.
+    if (p.abilities.some((s) => s && s.type === ability.type)) return;
     let idx = p.abilities.findIndex((s) => s === null);
     if (idx === -1) idx = p.selectedAbility;
-    p.abilities[idx] = ability;
+    p.abilities[idx] = { ...ability, count: 1 };
   }
   function activateSelectedAbility() {
     const p = state.player;
@@ -724,7 +757,9 @@
     if (typeof ability.activate === 'function') {
       ability.activate({ player: p, state, CONFIG });
     }
-    p.abilities[p.selectedAbility] = null;
+    // Consume una sola copia; el casillero se libera al agotar el stack.
+    ability.count = (ability.count || 1) - 1;
+    if (ability.count <= 0) p.abilities[p.selectedAbility] = null;
   }
 
   function getLevel() { return Math.floor(state.score / 300); }
@@ -927,14 +962,34 @@
     }
   }
 
+  // Giro en pasos de 15° con la tecla configurable: un paso por toque y,
+  // si se mantiene apretada, repite el paso tras una breve espera.
+  function updateStepRotation(p) {
+    const held = isHeld('rotateStep');
+    if (!held) { state.rotateStepHeld = false; return; }
+    const now = performance.now();
+    const stepRad = (CONFIG.ROTATE_STEP_DEG * Math.PI) / 180;
+    if (!state.rotateStepHeld) {
+      state.rotateStepHeld = true;
+      p.angle += stepRad;
+      state.rotateStepNextAt = now + CONFIG.ROTATE_HOLD_DELAY_MS;
+      return;
+    }
+    if (now >= state.rotateStepNextAt) {
+      p.angle += stepRad;
+      state.rotateStepNextAt = now + CONFIG.ROTATE_HOLD_REPEAT_MS;
+    }
+  }
+
   // --- Update ---
   function update(dt) {
     const p = state.player;
     if (!p) return;
-    if (state.gameOver || state.win) return;
+    if (state.gameOver || state.win) { resetMouseMovement(); return; }
     updateAbilityGesture();
 
     if (p.exploding > 0) {
+      resetMouseMovement();
       p.exploding -= dt;
       for (const part of state.particles) { part.x += part.vx * dt; part.y += part.vy * dt; part.life -= dt; part.vx *= 0.98; part.vy *= 0.98; }
       state.particles = state.particles.filter((part) => part.life > 0);
@@ -949,34 +1004,30 @@
     const mods = window.GamePowers ? window.GamePowers.getModifiers() : { speedMul: 1, doubleShot: false, tripleShips: false, shieldActive: false, effects: {} };
 
     const speed = CONFIG.PLAYER_SPEED * mods.speedMul;
-    // Movimiento direccional (teclas o botones) tiene prioridad sobre el cursor.
+    // Movimiento direccional (teclas o botones) y movimiento directo del mouse.
     const moveX = (isHeld('moveRight') ? 1 : 0) - (isHeld('moveLeft') ? 1 : 0);
     const moveY = (isHeld('moveDown') ? 1 : 0) - (isHeld('moveUp') ? 1 : 0);
     if (moveX !== 0 || moveY !== 0) {
       const len = Math.hypot(moveX, moveY) || 1;
-      p.x = clamp(p.x + (moveX / len) * speed * dt, p.r + 10, W - p.r - 10);
-      p.y = clamp(p.y + (moveY / len) * speed * dt, p.r + 10, H - p.r - 10);
-      // Sincroniza el objetivo del cursor con la nave para evitar saltos al soltar.
-      state.mouse.x = p.x;
-      state.mouse.y = p.y;
-    } else if (state.mouse.active) {
-      // Movimiento con mouse: la nave sigue al cursor virtual.
-      const dx = state.mouse.x - p.x;
-      const dy = state.mouse.y - p.y;
-      const d = Math.hypot(dx, dy);
-      if (d > 4) {
-        const step = Math.min(d, speed * dt);
-        p.x = clamp(p.x + (dx / d) * step, p.r + 10, W - p.r - 10);
-        p.y = clamp(p.y + (dy / d) * step, p.r + 10, H - p.r - 10);
-      }
+      // Al tocar un borde, la nave reaparece en el borde opuesto.
+      p.x = wrapCoord(p.x + (moveX / len) * speed * dt, W);
+      p.y = wrapCoord(p.y + (moveY / len) * speed * dt, H);
     }
-    // Giro con teclas/botones (el mouse gira en mousemove de forma relativa).
+    if (state.mouse.dx !== 0 || state.mouse.dy !== 0) {
+      p.x = wrapCoord(p.x + state.mouse.dx, W);
+      p.y = wrapCoord(p.y + state.mouse.dy, H);
+      state.mouse.dx = 0;
+      state.mouse.dy = 0;
+    }
+    // Giro continuo con flechas/botones y giro por pasos de la tecla configurable.
     const turn = CONFIG.PLAYER_TURN_SPEED * dt;
     if (isHeld('rotateLeft')) p.angle -= turn;
     if (isHeld('rotateRight')) p.angle += turn;
+    updateStepRotation(p);
 
+    // Disparo automático continuo mientras la nave está en partida.
     p.fireCooldown -= dt;
-    if (isHeld('shoot') && p.fireCooldown <= 0) { shootPlayer(mods); p.fireCooldown = CONFIG.PLAYER_FIRE_DELAY; }
+    if (p.fireCooldown <= 0) { shootPlayer(mods); p.fireCooldown = CONFIG.PLAYER_FIRE_DELAY; }
     if (p.invuln > 0) { p.invuln -= dt; p.blink += dt * 12; }
 
     // Spawns
@@ -1444,11 +1495,19 @@
         ctx.fillStyle = slot.color; ctx.beginPath(); ctx.arc(x + 18, slotY + slotH / 2, 8, 0, Math.PI * 2); ctx.fill();
       }
       ctx.fillStyle = '#e8eefc'; const name = slot && slot.name ? slot.name : 'Vacio'; ctx.fillText(`${i + 1}. ${name}`, x + 34, slotY + 24);
+      if (slot && (slot.count || 1) > 1) {
+        ctx.fillStyle = slot.color || '#e8eefc';
+        ctx.font = 'bold 13px Arial';
+        ctx.textAlign = 'right';
+        ctx.fillText(`x${slot.count}`, x + slotW - 8, slotY + 24);
+        ctx.textAlign = 'left';
+        ctx.font = '14px Arial';
+      }
     }
     ctx.fillStyle = '#b9c7e6'; ctx.font = '12px Arial'; ctx.textAlign = 'center';
     const k = state.config.bindings;
     const moveKeys = ['moveUp', 'moveLeft', 'moveDown', 'moveRight'].map((a) => bindingLabel(k[a])).join('/');
-    ctx.fillText(`Mover: ${moveKeys} o mouse | Girar: ${bindingLabel(k.rotateLeft)}/${bindingLabel(k.rotateRight)} | ${bindingLabel(k.shoot)}: disparo | ${bindingLabel(k.changeAbility)}: cambiar | ${bindingLabel(k.activateAbility)}: activar`, W / 2, slotY - 22);
+    ctx.fillText(`Mover: ${moveKeys} o mouse | Girar: ${bindingLabel(k.rotateStep)} (${CONFIG.ROTATE_STEP_DEG}°) o ${bindingLabel(k.rotateLeft)}/${bindingLabel(k.rotateRight)} | Disparo: automático | ${bindingLabel(k.changeAbility)}: cambiar | ${bindingLabel(k.activateAbility)}: activar`, W / 2, slotY - 22);
     ctx.fillText(`${bindingLabel(k.abilityGesture)}: rápido cambia / mantener activa | ${bindingLabel(k.menu)}: menú | Reasigna todo en Configuración`, W / 2, slotY - 8);
     ctx.textAlign = 'left';
 
@@ -1626,9 +1685,9 @@
     ctx.fillText(`${bindingLabel(bindingFor('menuConfirm'))}: jugar nivel | ${bindingLabel(bindingFor('menuBack'))}: volver`, W / 2, 500);
   }
 
-  // Retícula virtual del mouse (visible cuando el puntero está confinado).
+  // Retícula virtual del mouse (solo en menús; en partida el mouse mueve la nave).
   function drawCursor() {
-    if (!state.mouse.active) return;
+    if (!state.mouse.active || state.screen === 'playing') return;
     const x = state.mouse.x;
     const y = state.mouse.y;
     ctx.save();
