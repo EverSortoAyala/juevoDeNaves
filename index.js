@@ -27,6 +27,24 @@
   CONFIG.BOSS_MAX_HP = CONFIG.PLAYER_MAX_HP * 4; // 2000
   const RIGHT_HOLD_MS = 250; // clic derecho rápido cambia; mantener activa
   const MAX_ABILITY_STACK = 3; // copias máximas del mismo poder por casillero
+  // Habilidades que los jefes (de cualquier nivel) usan igual que el jugador.
+  const BOSS_ABILITIES = [
+    { type: 'escudo',      name: 'Escudo',   color: '#35c8ff' },
+    { type: 'velocidad',   name: 'Velocidad', color: '#ff5fc8' },
+    { type: 'disparos',    name: 'Disparos',  color: '#ffc233' },
+    { type: 'multiplicar', name: 'Nave ×3',   color: '#a970ff' },
+    { type: 'salud',       name: 'Salud',     color: '#35f28f' },
+  ];
+  const BOSS_ABILITY_FIRST_DELAY = 6.0;
+  const BOSS_ABILITY_COOLDOWN_MIN = 9.0;
+  const BOSS_ABILITY_COOLDOWN_MAX = 12.0;
+  const BOSS_ABILITY_DURATION = 4.5;
+  const BOSS_ABILITY_SPEED_MUL = 1.5;
+  const BOSS_CLONE_OFFSET = 70;
+  // Poder "Ruta Segura": carriles verticales y trayectorias futuras de balas.
+  const ROUTE_LANES = 12;
+  const ROUTE_LOOKAHEAD = 1.6; // segundos que se proyectan los disparos
+  const ROUTE_BAND_HALF = 100; // franja alrededor del jugador que define el peligro
 
   const SETTINGS_STORAGE_KEY = 'juegoNaves.config.v1';
   // Cada acción se guarda con el código de tecla (KeyboardEvent.code) o con un
@@ -117,6 +135,11 @@
     return { items, total: y };
   })();
 
+  // Niveles registrados por los scripts de levels/ (se cargan antes que index.js).
+  const LEVEL_DEFS = (window.GameLevels && Array.isArray(window.GameLevels.list) ? window.GameLevels.list.slice() : [])
+    .sort((a, b) => a.id - b.id);
+  function getLevelDef(id) { return LEVEL_DEFS.find((def) => def.id === id) || null; }
+
   const state = {
     screen: 'menu', // menu | levelSelect | settings | playing
     menuIndex: 0,
@@ -128,9 +151,8 @@
     settingsScroll: 0,
     capturing: null,
     draggingSlider: null,
-    levels: [
-      { id: 1, name: 'Nivel 1 - Pirata Espacial', unlocked: true },
-    ],
+    levels: LEVEL_DEFS.map((def) => ({ id: def.id, name: def.name, unlocked: def.unlocked !== false })),
+    currentLevelDef: null,
     held: new Set(), // teclas y botones del mouse presionados ahora mismo
     // Mouse: posición virtual para menús y deltas acumulados para mover la nave.
     mouse: {
@@ -147,10 +169,6 @@
     player: null,
     bullets: [],
     enemyBullets: [],
-    asteroids: [],
-    satellites: [],
-    worms: [],
-    enemies: [],
     particles: [],
     boss: null,
     score: 0,
@@ -158,7 +176,6 @@
     gameOver: false,
     win: false,
     lastTime: 0,
-    spawnTimers: { asteroid: 1.4, satellite: 2.2, worm: 4.0, enemy: 4.5 },
     levelSpeedBonus: 0,
     currentLevel: 1,
   };
@@ -358,6 +375,9 @@
       angle: 0,
       abilities: [null, null, null],
       selectedAbility: 0,
+      // Ralentizacion temporal (tentaculo del pulpo en el nivel 2).
+      slowTimer: 0,
+      slowFactor: 1,
     };
   }
 
@@ -365,10 +385,6 @@
     state.player = makePlayer();
     state.bullets = [];
     state.enemyBullets = [];
-    state.asteroids = [];
-    state.satellites = [];
-    state.worms = [];
-    state.enemies = [];
     state.particles = [];
     state.boss = null;
     state.score = 0;
@@ -376,8 +392,10 @@
     state.gameOver = false;
     state.win = false;
     state.lastTime = 0;
-    state.spawnTimers = { asteroid: 1.4, satellite: 2.2, worm: 4.0, enemy: 4.5 };
     state.levelSpeedBonus = 0;
+    // Cada nivel inicializa su propio estado (enemigos, jefe, temporizadores).
+    state.currentLevelDef = getLevelDef(state.currentLevel);
+    if (state.currentLevelDef && state.currentLevelDef.reset) state.currentLevelDef.reset(api);
     resetAbilityGesture();
     resetMouseMovement();
     if (window.GamePowers) window.GamePowers.reset();
@@ -768,10 +786,81 @@
   function addScore(points) {
     state.score += points;
     state.levelSpeedBonus = getLevel() * CONFIG.SATELLITE_SPEED_STEP;
-    // Jefe del nivel 1 aparece por puntaje
-    if (state.currentLevel === 1 && !state.boss && !state.win && state.score >= CONFIG.BOSS_SCORE) {
-      spawnLevel1Boss();
+    // Cada nivel decide si con este puntaje aparece su jefe.
+    const def = state.currentLevelDef;
+    if (def && def.onScore) def.onScore(api);
+  }
+
+  // --- Ralentizacion del jugador (la usa el pulpo del nivel 2) ---
+  function slowPlayer(factor, duration) {
+    const p = state.player;
+    if (!p) return;
+    p.slowFactor = factor;
+    p.slowTimer = Math.max(p.slowTimer, duration);
+  }
+
+  function clearSlow() {
+    const p = state.player;
+    if (!p) return;
+    p.slowTimer = 0;
+    p.slowFactor = 1;
+  }
+
+  function isPlayerShielded() {
+    const mods = window.GamePowers ? window.GamePowers.getModifiers() : null;
+    return !!(mods && mods.shieldActive);
+  }
+
+  // --- Habilidades de los jefes (mismos poderes que el jugador) ---
+  function ensureBossAbilityState(b) {
+    if (!b) return;
+    if (typeof b.abilityCd !== 'number') b.abilityCd = BOSS_ABILITY_FIRST_DELAY;
+    if (b.ability === undefined) b.ability = null;
+  }
+
+  function resetBossAbilities(b) {
+    if (!b) return;
+    b.ability = null;
+    b.abilityCd = BOSS_ABILITY_FIRST_DELAY;
+  }
+
+  function bossAbilityActive(b, type) {
+    return !!(b && b.ability && b.ability.type === type && b.ability.remaining > 0);
+  }
+
+  function bossCloneOffsets(b) {
+    return bossAbilityActive(b, 'multiplicar') ? [-BOSS_CLONE_OFFSET, BOSS_CLONE_OFFSET] : [];
+  }
+
+  function bossSpeedMul(b) {
+    return bossAbilityActive(b, 'velocidad') ? BOSS_ABILITY_SPEED_MUL : 1;
+  }
+
+  function activateBossAbility(b) {
+    // "Salud" solo se elige si al jefe le falta vida; las demas son temporales.
+    const pool = BOSS_ABILITIES.filter((a) => a.type !== 'salud' || b.hp <= b.maxHp * 0.7);
+    const pick = pool[Math.floor(Math.random() * pool.length)] || BOSS_ABILITIES[0];
+    if (pick.type === 'salud') {
+      b.hp = Math.min(b.maxHp, b.hp + Math.round(b.maxHp * 0.15));
+      spawnParticleBurst(b.x, b.y, pick.color, 22);
+      b.ability = { type: pick.type, name: pick.name, color: pick.color, remaining: 1.2, duration: 1.2 };
+    } else {
+      spawnParticleBurst(b.x, b.y, pick.color, 18);
+      b.ability = { type: pick.type, name: pick.name, color: pick.color, remaining: BOSS_ABILITY_DURATION, duration: BOSS_ABILITY_DURATION };
     }
+    b.abilityCd = rand(BOSS_ABILITY_COOLDOWN_MIN, BOSS_ABILITY_COOLDOWN_MAX);
+  }
+
+  function updateBossAbilities(dt) {
+    const b = state.boss;
+    if (!b) return;
+    ensureBossAbilityState(b);
+    if (b.ability) {
+      b.ability.remaining -= dt;
+      if (b.ability.remaining <= 0) b.ability = null;
+    }
+    b.abilityCd -= dt;
+    if (b.abilityCd <= 0 && !b.ability) activateBossAbility(b);
   }
 
   // --- Utilidades / spawns ---
@@ -784,107 +873,6 @@
     }
   }
 
-  function spawnAsteroid(size = 'big', x = W + 60, y = rand(60, H - 60), vx = null, vy = null) {
-    const sizes = {
-      big: { r: 34, score: 20, next: 'med', hp: 60 },
-      med: { r: 22, score: 10, next: 'small', hp: 40 },
-      small: { r: 12, score: 10, next: null, hp: 20 },
-    };
-    const def = sizes[size];
-    const mul = enemySpeedMul();
-    state.asteroids.push({
-      x, y, vx: vx ?? rand(-70, -40) * mul, vy: vy ?? rand(-20, 20) * mul,
-      r: def.r, size, score: def.score, next: def.next,
-      rot: rand(0, Math.PI * 2), vr: rand(-1.2, 1.2), hp: def.hp, contactDmg: 25,
-    });
-  }
-
-  function spawnSatellite() {
-    const speed = CONFIG.SATELLITE_BASE_SPEED + state.levelSpeedBonus;
-    const fromLeft = Math.random() < 0.5;
-    state.satellites.push({ x: fromLeft ? -40 : W + 40, y: rand(50, H - 50), vx: fromLeft ? speed : -speed, vy: 0, r: 16, hp: 40, score: 0, contactDmg: 20 });
-  }
-
-  function spawnWorm() {
-    const corners = [
-      { x: -30, y: -30, tx: W + 30, ty: H + 30 },
-      { x: W + 30, y: -30, tx: -30, ty: H + 30 },
-      { x: -30, y: H + 30, tx: W + 30, ty: -30 },
-      { x: W + 30, y: H + 30, tx: -30, ty: -30 },
-    ];
-    const c = corners[Math.floor(rand(0, corners.length))];
-    const colors = ['#7CFF6B', '#FF7AD9', '#7AD7FF', '#FFD36A', '#C28BFF'];
-    const dx = c.tx - c.x; const dy = c.ty - c.y;
-    const len = Math.hypot(dx, dy) || 1;
-    const speed = rand(55, 85) * enemySpeedMul();
-    state.worms.push({
-      x: c.x, y: c.y, baseVx: (dx / len) * speed, baseVy: (dy / len) * speed,
-      t: rand(0, Math.PI * 2), amp: rand(30, 60), freq: rand(2.5, 4), r: 14,
-      color: colors[Math.floor(rand(0, colors.length))], score: 10, contactDmg: 20,
-      segments: [{ hp: 20, alive: true }, { hp: 20, alive: true }, { hp: 20, alive: true }],
-    });
-  }
-
-  function getWormSegmentPositions(g) {
-    const nx = -g.baseVy; const ny = g.baseVx;
-    const nlen = Math.hypot(nx, ny) || 1;
-    const ux = nx / nlen; const uy = ny / nlen;
-    const backX = -g.baseVx * 0.012; const backY = -g.baseVy * 0.012;
-    const positions = [];
-    for (let i = 0; i < g.segments.length; i++) {
-      const phase = g.t - i * 0.9;
-      const wave = Math.sin(phase) * g.amp * 0.06;
-      positions.push({ x: g.x + backX * i * 18 + ux * wave * 10, y: g.y + backY * i * 18 + uy * wave * 10, r: g.r - i * 1.2 });
-    }
-    return positions;
-  }
-
-  function spawnEnemyShip() {
-    const mul = enemySpeedMul();
-    state.enemies.push({ x: W + 40, y: rand(60, H - 60), vx: rand(-70, -45) * mul, vy: rand(-25, 25) * mul, r: 18, hp: 60, fireCooldown: rand(1.0, 1.8), score: 5, contactDmg: 30 });
-  }
-
-  // --- Jefe Nivel 1: Fase 1 Barco Pirata, Fase 2 Esqueleto en la Luna ---
-  function spawnLevel1Boss() {
-    state.boss = {
-      type: 'pirate',
-      phase: 1,
-      name: 'Barco Pirata',
-      x: W + 140,
-      y: H / 2,
-      vx: -45,
-      vy: 50,
-      r: 56,
-      hp: CONFIG.BOSS_MAX_HP,      // fase 1
-      maxHp: CONFIG.BOSS_MAX_HP,
-      fireCooldown: 1.0,
-      enter: true,
-      score: 200,
-      contactDmg: 80,
-      t: 0,
-    };
-  }
-
-  function transformBossToPhase2() {
-    const b = state.boss;
-    if (!b) return;
-    b.phase = 2;
-    b.type = 'skeletonMoon';
-    b.name = 'Esqueleto en la Luna';
-    b.x = W - 160;
-    b.y = H / 2;
-    b.vx = -35;
-    b.vy = 65;
-    b.r = 62;
-    b.maxHp = Math.round(CONFIG.BOSS_MAX_HP * 0.9); // fase 2 fuerte
-    b.hp = b.maxHp;
-    b.fireCooldown = 0.9;
-    b.enter = false;
-    b.contactDmg = 100;
-    b.t = 0;
-    spawnParticleBurst(b.x, b.y, '#d8c7ff', 40);
-    spawnParticleBurst(b.x, b.y, '#ffffff', 20);
-  }
 
   // --- Disparos ---
   // Posiciones de las dos naves escolta del poder Nave x3 (detras y a los lados segun el apuntado).
@@ -996,14 +984,21 @@
       if (p.exploding <= 0) {
         state.lives -= 1;
         if (state.lives <= 0) { state.gameOver = true; }
-        else { p.x = W * 0.2; p.y = H * 0.5; p.hp = p.maxHp; p.invuln = CONFIG.PLAYER_INVULN_TIME; p.blink = 0; p.exploding = 0; state.enemyBullets = []; resetAbilityGesture(); }
+        else { p.x = W * 0.2; p.y = H * 0.5; p.hp = p.maxHp; p.invuln = CONFIG.PLAYER_INVULN_TIME; p.blink = 0; p.exploding = 0; p.slowTimer = 0; p.slowFactor = 1; state.enemyBullets = []; resetAbilityGesture(); }
       }
       return;
     }
 
     const mods = window.GamePowers ? window.GamePowers.getModifiers() : { speedMul: 1, doubleShot: false, tripleShips: false, shieldActive: false, effects: {} };
 
-    const speed = CONFIG.PLAYER_SPEED * mods.speedMul;
+    // Ralentizacion temporal (agarre del pulpo): afecta teclado y mouse.
+    if (p.slowTimer > 0) {
+      p.slowTimer = Math.max(0, p.slowTimer - dt);
+      if (p.slowTimer === 0) p.slowFactor = 1;
+    }
+    const slowMul = p.slowTimer > 0 ? p.slowFactor : 1;
+
+    const speed = CONFIG.PLAYER_SPEED * mods.speedMul * slowMul;
     // Movimiento direccional (teclas o botones) y movimiento directo del mouse.
     const moveX = (isHeld('moveRight') ? 1 : 0) - (isHeld('moveLeft') ? 1 : 0);
     const moveY = (isHeld('moveDown') ? 1 : 0) - (isHeld('moveUp') ? 1 : 0);
@@ -1014,8 +1009,8 @@
       p.y = wrapCoord(p.y + (moveY / len) * speed * dt, H);
     }
     if (state.mouse.dx !== 0 || state.mouse.dy !== 0) {
-      p.x = wrapCoord(p.x + state.mouse.dx, W);
-      p.y = wrapCoord(p.y + state.mouse.dy, H);
+      p.x = wrapCoord(p.x + state.mouse.dx * slowMul, W);
+      p.y = wrapCoord(p.y + state.mouse.dy * slowMul, H);
       state.mouse.dx = 0;
       state.mouse.dy = 0;
     }
@@ -1030,46 +1025,17 @@
     if (p.fireCooldown <= 0) { shootPlayer(mods); p.fireCooldown = CONFIG.PLAYER_FIRE_DELAY; }
     if (p.invuln > 0) { p.invuln -= dt; p.blink += dt * 12; }
 
-    // Spawns
-    state.spawnTimers.asteroid -= dt; state.spawnTimers.satellite -= dt; state.spawnTimers.worm -= dt; state.spawnTimers.enemy -= dt;
-    const maxA = 4, maxS = 2, maxW = 1, maxE = 2;
-    if (!state.boss) {
-      if (state.spawnTimers.asteroid <= 0 && state.asteroids.length < maxA) { spawnAsteroid('big'); state.spawnTimers.asteroid = rand(1.6, 2.6); }
-      if (state.spawnTimers.satellite <= 0 && state.satellites.length < maxS) { spawnSatellite(); state.spawnTimers.satellite = rand(2.4, 3.6); }
-      if (state.spawnTimers.worm <= 0 && state.worms.length < maxW) { spawnWorm(); state.spawnTimers.worm = rand(4.5, 7.0); }
-      if (state.spawnTimers.enemy <= 0 && state.enemies.length < maxE) { spawnEnemyShip(); state.spawnTimers.enemy = rand(3.5, 5.5); }
-    } else {
-      if (state.spawnTimers.asteroid <= 0 && state.asteroids.length < 2) { spawnAsteroid('small'); state.spawnTimers.asteroid = rand(2.0, 3.2); }
-    }
-
     for (const b of state.bullets) { b.x += b.vx * dt; b.y += b.vy * dt; }
     state.bullets = state.bullets.filter((b) => b.x < W + 60 && b.x > -60 && b.y > -60 && b.y < H + 60);
     for (const b of state.enemyBullets) { b.x += b.vx * dt; b.y += b.vy * dt; }
     state.enemyBullets = state.enemyBullets.filter((b) => b.x < W + 80 && b.x > -80 && b.y > -80 && b.y < H + 80);
 
-    for (const a of state.asteroids) { a.x += a.vx * dt; a.y += a.vy * dt; a.rot += a.vr * dt; if (a.y < -80) a.y = H + 80; if (a.y > H + 80) a.y = -80; }
-    state.asteroids = state.asteroids.filter((a) => a.x > -120 && a.x < W + 120);
-    for (const s of state.satellites) { s.x += s.vx * dt; s.y += s.vy * dt; }
-    state.satellites = state.satellites.filter((s) => s.x > -100 && s.x < W + 100);
+    // El jefe puede activar sus habilidades (escudo, velocidad, disparos, clones, salud).
+    updateBossAbilities(dt);
 
-    for (const g of state.worms) {
-      g.t += dt * g.freq;
-      const nx = -g.baseVy; const ny = g.baseVx; const nlen = Math.hypot(nx, ny) || 1;
-      const wave = Math.sin(g.t) * g.amp * dt;
-      g.x += g.baseVx * dt + (nx / nlen) * wave;
-      g.y += g.baseVy * dt + (ny / nlen) * wave;
-    }
-    state.worms = state.worms.filter((g) => g.x > -140 && g.x < W + 140 && g.y > -140 && g.y < H + 140);
-
-    for (const e of state.enemies) {
-      e.x += e.vx * dt; e.y += e.vy * dt;
-      if (e.y < e.r + 20 || e.y > H - e.r - 20) e.vy *= -1;
-      e.fireCooldown -= dt;
-      if (e.fireCooldown <= 0) { shootEnemy(e, 180 * enemySpeedMul(), 15); e.fireCooldown = rand(1.2, 2.0); }
-    }
-    state.enemies = state.enemies.filter((e) => e.x > -100);
-
-    updateBoss(dt);
+    // El nivel activo actualiza sus enemigos, spawns y jefe.
+    const def = state.currentLevelDef;
+    if (def && def.update) def.update(dt, api);
 
     for (const part of state.particles) { part.x += part.vx * dt; part.y += part.vy * dt; part.life -= dt; part.vx *= 0.98; part.vy *= 0.98; }
     state.particles = state.particles.filter((part) => part.life > 0);
@@ -1081,119 +1047,14 @@
     handleCollisions();
   }
 
-  function updateBoss(dt) {
-    const b = state.boss;
-    if (!b) return;
-    b.t += dt;
-    if (b.enter) {
-      b.x += b.vx * dt;
-      if (b.x <= W - 170) { b.x = W - 170; b.enter = false; }
-    } else {
-      b.y += b.vy * dt;
-      if (b.y < b.r + 30 || b.y > H - b.r - 30) b.vy *= -1;
-      // leve movimiento horizontal
-      b.x += Math.sin(b.t * 0.8) * 10 * dt;
-      b.x = clamp(b.x, W - 260, W - 120);
-    }
-
-    b.fireCooldown -= dt;
-    if (b.fireCooldown <= 0 && !b.enter) {
-      if (b.phase === 1) {
-        // Fase 1: Barco pirata - cañonazos en abanico
-        for (let i = -1; i <= 1; i++) {
-          const angle = Math.atan2(state.player.y - b.y, state.player.x - b.x) + i * 0.22;
-          state.enemyBullets.push({ x: b.x - b.r, y: b.y + i * 10, vx: Math.cos(angle) * 220, vy: Math.sin(angle) * 220, r: 6, dmg: 35 });
-        }
-        b.fireCooldown = 1.2;
-      } else {
-        // Fase 2: Esqueleto en la luna - espada espacial (cortes) + disparos
-        for (let i = -2; i <= 2; i++) {
-          const angle = Math.atan2(state.player.y - b.y, state.player.x - b.x) + i * 0.16;
-          state.enemyBullets.push({ x: b.x - b.r, y: b.y, vx: Math.cos(angle) * 260, vy: Math.sin(angle) * 260, r: 5, dmg: 45 });
-        }
-        // "corte" de espada (proyectil grande lento)
-        const angle = Math.atan2(state.player.y - b.y, state.player.x - b.x);
-        state.enemyBullets.push({ x: b.x - 30, y: b.y - 10, vx: Math.cos(angle) * 160, vy: Math.sin(angle) * 160, r: 10, dmg: 70, sword: true });
-        b.fireCooldown = 1.0;
-      }
-    }
-  }
-  function destroyAsteroid(a, index) {
-    spawnParticleBurst(a.x, a.y, '#ffcc88', a.size === 'big' ? 24 : 14);
-    addScore(a.score);
-    if (window.GamePowers) window.GamePowers.maybeDrop(a.x, a.y);
-    if (a.next) {
-      const next = a.next;
-      for (let i = 0; i < 2; i++) spawnAsteroid(next, a.x, a.y, rand(-100, 100), rand(-90, 90));
-    }
-    state.asteroids.splice(index, 1);
-  }
 
   function handleCollisions() {
     const p = state.player;
     if (!p || p.exploding > 0) return;
+    const def = state.currentLevelDef;
 
-    // Balas jugador vs asteroides
-    for (let i = state.asteroids.length - 1; i >= 0; i--) {
-      const a = state.asteroids[i];
-      let hit = false;
-      for (let j = state.bullets.length - 1; j >= 0; j--) {
-        const b = state.bullets[j];
-        if (dist(a, b) < a.r + b.r) {
-          state.bullets.splice(j, 1); a.hp -= b.dmg; hit = true;
-          if (a.hp <= 0) { destroyAsteroid(a, i); }
-          break;
-        }
-      }
-      if (hit) continue;
-    }
-
-    // Balas jugador vs satelites
-    for (let i = state.satellites.length - 1; i >= 0; i--) {
-      const s = state.satellites[i];
-      for (let j = state.bullets.length - 1; j >= 0; j--) {
-        const b = state.bullets[j];
-        if (dist(s, b) < s.r + b.r) {
-          state.bullets.splice(j, 1); s.hp -= b.dmg;
-          if (s.hp <= 0) { spawnParticleBurst(s.x, s.y, '#9ad0ff', 12); if (window.GamePowers) window.GamePowers.maybeDrop(s.x, s.y); state.satellites.splice(i, 1); }
-          break;
-        }
-      }
-    }
-
-    // Balas jugador vs gusanos (3 segmentos)
-    for (let i = state.worms.length - 1; i >= 0; i--) {
-      const g = state.worms[i];
-      const pos = getWormSegmentPositions(g);
-      let hit = false;
-      for (let j = state.bullets.length - 1; j >= 0; j--) {
-        const b = state.bullets[j];
-        for (let k = 0; k < g.segments.length; k++) {
-          const seg = g.segments[k]; if (!seg.alive) continue;
-          const sp = pos[k];
-          if (dist(sp, b) < sp.r + b.r) {
-            state.bullets.splice(j, 1); seg.hp -= b.dmg; spawnParticleBurst(sp.x, sp.y, g.color, 6);
-            if (seg.hp <= 0) { seg.alive = false; spawnParticleBurst(sp.x, sp.y, g.color, 10); }
-            hit = true; break;
-          }
-        }
-        if (hit) break;
-      }
-      if (hit && g.segments.every((s) => !s.alive)) { addScore(g.score); if (window.GamePowers) window.GamePowers.maybeDrop(g.x, g.y); state.worms.splice(i, 1); }
-    }
-
-    // Balas jugador vs naves enemigas
-    for (let i = state.enemies.length - 1; i >= 0; i--) {
-      const e = state.enemies[i];
-      for (let j = state.bullets.length - 1; j >= 0; j--) {
-        const b = state.bullets[j];
-        if (dist(e, b) < e.r + b.r) {
-          state.bullets.splice(j, 1); e.hp -= b.dmg;
-          if (e.hp <= 0) { spawnParticleBurst(e.x, e.y, '#ffb36b', 16); addScore(e.score); if (window.GamePowers) window.GamePowers.maybeDrop(e.x, e.y); state.enemies.splice(i, 1); }
-          break;
-        }
-      }
-    }
+    // Colisiones propias del nivel (enemigos, proyectiles especiales, contacto).
+    if (def && def.collisions) def.collisions(api);
 
     // Balas jugador vs jefe (2 fases)
     if (state.boss) {
@@ -1201,17 +1062,24 @@
       for (let j = state.bullets.length - 1; j >= 0; j--) {
         const b = state.bullets[j];
         if (dist(boss, b) < boss.r + b.r) {
-          state.bullets.splice(j, 1); boss.hp -= b.dmg; spawnParticleBurst(b.x, b.y, '#ffd0d0', 4);
+          state.bullets.splice(j, 1);
+          if (bossAbilityActive(boss, 'escudo')) {
+            // El escudo del jefe bloquea el disparo sin bajarle vida.
+            spawnParticleBurst(b.x, b.y, '#66cfff', 6);
+            continue;
+          }
+          boss.hp -= b.dmg; spawnParticleBurst(b.x, b.y, '#ffd0d0', 4);
           if (boss.hp <= 0) {
             spawnParticleBurst(boss.x, boss.y, '#ffcc66', 40);
-            if (boss.phase === 1) {
-              // pasa a fase 2
-              transformBossToPhase2();
+            if (boss.phase < (boss.maxPhase || 1) && def && def.nextBossPhase) {
+              // Pasa a la siguiente fase del jefe (reinicia sus habilidades).
+              def.nextBossPhase(api);
+              resetBossAbilities(state.boss);
             } else {
               spawnParticleBurst(boss.x, boss.y, '#ff6666', 60);
-              addScore(boss.score);
               state.boss = null;
               state.win = true;
+              addScore(boss.score || 0);
             }
           }
           break;
@@ -1225,38 +1093,15 @@
       if (dist(p, b) < p.r + b.r) { state.enemyBullets.splice(i, 1); damagePlayer(b.dmg); }
     }
 
-    // Contacto
-    for (let i = state.asteroids.length - 1; i >= 0; i--) {
-      const a = state.asteroids[i];
-      if (dist(p, a) < p.r + a.r) { const dmg = a.contactDmg || 25; destroyAsteroid(a, i); damagePlayer(dmg); }
-    }
-    for (let i = state.satellites.length - 1; i >= 0; i--) {
-      const s = state.satellites[i];
-      if (dist(p, s) < p.r + s.r) { spawnParticleBurst(s.x, s.y, '#9ad0ff', 12); state.satellites.splice(i, 1); damagePlayer(s.contactDmg || 20); }
-    }
-    for (let i = state.worms.length - 1; i >= 0; i--) {
-      const g = state.worms[i];
-      const pos = getWormSegmentPositions(g);
-      let touched = false;
-      for (let k = 0; k < g.segments.length; k++) {
-        const seg = g.segments[k]; if (!seg.alive) continue;
-        const sp = pos[k];
-        if (dist(p, sp) < p.r + sp.r) { seg.alive = false; spawnParticleBurst(sp.x, sp.y, g.color, 10); touched = true; break; }
-      }
-      if (touched) {
-        damagePlayer(g.contactDmg || 20);
-        if (g.segments.every((s) => !s.alive)) { addScore(g.score); if (window.GamePowers) window.GamePowers.maybeDrop(g.x, g.y); state.worms.splice(i, 1); }
-      }
-    }
-    for (let i = state.enemies.length - 1; i >= 0; i--) {
-      const e = state.enemies[i];
-      if (dist(p, e) < p.r + e.r) { spawnParticleBurst(e.x, e.y, '#ffb36b', 12); state.enemies.splice(i, 1); damagePlayer(e.contactDmg || 30); }
-    }
+    // Contacto con el jefe
     if (state.boss && dist(p, state.boss) < p.r + state.boss.r) { damagePlayer(state.boss.contactDmg || 80); }
   }
 
   // --- Render ---
   function drawBackground() {
+    // Cada nivel puede pintar su propio fondo durante la partida.
+    const def = state.screen === 'playing' ? state.currentLevelDef : null;
+    if (def && def.background) { def.background(ctx, api); return; }
     ctx.clearRect(0, 0, W, H);
     ctx.fillStyle = 'rgba(255,255,255,0.8)';
     for (let i = 0; i < 70; i++) { const x = (i * 97) % W; const y = (i * 53) % H; ctx.fillRect(x, y, 2, 2); }
@@ -1297,85 +1142,197 @@
       ctx.restore();
     }
     drawShipShapeAt(p.x, p.y, p.angle, 1, p.r, bodyColor, 1);
+
+    // Indicador visual de ralentizacion (agarre del pulpo).
+    if (p.slowTimer > 0) {
+      const tt = performance.now() / 1000;
+      ctx.save();
+      ctx.strokeStyle = `rgba(120,220,255,${0.55 + 0.25 * Math.sin(tt * 10)})`;
+      ctx.lineWidth = 3;
+      ctx.setLineDash([6, 6]);
+      ctx.beginPath(); ctx.arc(p.x, p.y, p.r + 12, tt * 2, tt * 2 + Math.PI * 2); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = 'rgba(150,230,255,0.85)';
+      for (let i = 0; i < 4; i++) {
+        const a = tt * 2.4 + i * Math.PI / 2;
+        ctx.beginPath(); ctx.arc(p.x + Math.cos(a) * (p.r + 17), p.y + Math.sin(a) * (p.r + 17), 2.5, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.restore();
+    }
   }
 
   function drawBullets() {
     ctx.fillStyle = '#ffe86b';
     for (const b of state.bullets) { ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2); ctx.fill(); }
+    const kindColors = { sword: '#d9b3ff', ice: '#bff4ff', water: '#4fd6ff', bubble: '#9ff0ff', cannon: '#ffb347' };
     for (const b of state.enemyBullets) {
-      ctx.fillStyle = b.sword ? '#d9b3ff' : '#ff7b7b';
+      ctx.fillStyle = b.kind ? (kindColors[b.kind] || '#ff7b7b') : (b.sword ? '#d9b3ff' : '#ff7b7b');
       ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2); ctx.fill();
+      // Brillo interior para proyectiles de agua/hielo/burbuja.
+      if (b.kind) {
+        ctx.fillStyle = 'rgba(255,255,255,0.75)';
+        ctx.beginPath(); ctx.arc(b.x - b.r * 0.3, b.y - b.r * 0.3, b.r * 0.35, 0, Math.PI * 2); ctx.fill();
+      }
     }
   }
 
-  function drawAsteroids() {
-    for (const a of state.asteroids) {
-      ctx.save(); ctx.translate(a.x, a.y); ctx.rotate(a.rot);
-      ctx.strokeStyle = '#d6c2a1'; ctx.fillStyle = '#7a6a58'; ctx.lineWidth = 2;
-      ctx.beginPath();
-      const spikes = 8;
-      for (let i = 0; i < spikes; i++) { const ang = (i / spikes) * Math.PI * 2; const rad = a.r * (0.75 + (i % 2) * 0.25); const px = Math.cos(ang) * rad; const py = Math.sin(ang) * rad; if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py); }
-      ctx.closePath(); ctx.fill(); ctx.stroke(); ctx.restore();
-    }
-  }
-
-  function drawSatellites() {
-    for (const s of state.satellites) {
-      ctx.save(); ctx.translate(s.x, s.y); ctx.fillStyle = '#9ad0ff'; ctx.fillRect(-s.r, -6, s.r * 2, 12); ctx.fillStyle = '#d7efff'; ctx.beginPath(); ctx.arc(0, 0, 8, 0, Math.PI * 2); ctx.fill(); ctx.strokeStyle = '#d7efff'; ctx.strokeRect(-s.r - 10, -10, 10, 20); ctx.strokeRect(s.r, -10, 10, 20); ctx.restore();
-    }
-  }
-
-  function drawWorms() {
-    for (const g of state.worms) {
-      const pos = getWormSegmentPositions(g);
-      ctx.save(); ctx.fillStyle = g.color;
-      for (let i = 0; i < g.segments.length; i++) { if (!g.segments[i].alive) continue; const p = pos[i]; ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2); ctx.fill(); }
-      ctx.restore();
-    }
-  }
-
-  function drawEnemies() {
-    for (const e of state.enemies) {
-      ctx.save(); ctx.translate(e.x, e.y); ctx.fillStyle = '#ff8f6b'; ctx.beginPath(); ctx.moveTo(-e.r - 6, 0); ctx.lineTo(e.r, -e.r * 0.8); ctx.lineTo(e.r * 0.4, 0); ctx.lineTo(e.r, e.r * 0.8); ctx.closePath(); ctx.fill(); ctx.fillStyle = '#ffd2c2'; ctx.fillRect(-6, -4, 10, 8); ctx.restore();
-    }
-  }
-
-  function drawBoss() {
+  // Barra de vida del jefe (comun a todos los niveles).
+  function drawBossBar() {
     const b = state.boss;
     if (!b) return;
-    ctx.save(); ctx.translate(b.x, b.y);
-    if (b.phase === 1) {
-      // Fase 1: Barco pirata
-      ctx.fillStyle = '#7a4a2a';
-      ctx.beginPath(); ctx.moveTo(-60, 10); ctx.lineTo(60, 10); ctx.lineTo(40, 35); ctx.lineTo(-40, 35); ctx.closePath(); ctx.fill();
-      ctx.fillStyle = '#5a331b'; ctx.fillRect(-8, -45, 10, 55); // mastil
-      ctx.fillStyle = '#f2e6cf'; ctx.beginPath(); ctx.moveTo(2, -42); ctx.lineTo(45, -10); ctx.lineTo(2, -5); ctx.closePath(); ctx.fill(); // vela
-      ctx.fillStyle = '#222'; ctx.fillRect(42, -5, 14, 8); // canon
-      ctx.fillStyle = '#ffdddd'; ctx.font = '16px Arial'; ctx.textAlign = 'center'; ctx.fillText('☠', -20, -10);
-    } else {
-      // Fase 2: Esqueleto con espada espacial montado en la luna
-      // luna
-      ctx.fillStyle = '#d8d2c8'; ctx.beginPath(); ctx.arc(0, 20, 48, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = '#b9b2a7'; ctx.beginPath(); ctx.arc(-15, 10, 7, 0, Math.PI * 2); ctx.fill(); ctx.beginPath(); ctx.arc(18, 28, 9, 0, Math.PI * 2); ctx.fill(); ctx.beginPath(); ctx.arc(5, 40, 5, 0, Math.PI * 2); ctx.fill();
-      // esqueleto
-      ctx.strokeStyle = '#f3f0ea'; ctx.lineWidth = 3;
-      ctx.beginPath(); ctx.arc(0, -20, 10, 0, Math.PI * 2); ctx.stroke(); // cabeza
-      ctx.beginPath(); ctx.moveTo(0, -10); ctx.lineTo(0, 15); ctx.moveTo(0, 0); ctx.lineTo(-15, -5); ctx.moveTo(0, 0); ctx.lineTo(15, -8); ctx.moveTo(0, 15); ctx.lineTo(-10, 30); ctx.moveTo(0, 15); ctx.lineTo(10, 30); ctx.stroke();
-      // espada espacial
-      ctx.strokeStyle = '#8ff3ff'; ctx.lineWidth = 4; ctx.beginPath(); ctx.moveTo(15, -8); ctx.lineTo(55, -45); ctx.stroke();
-      ctx.strokeStyle = '#d9ffff'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(15, -8); ctx.lineTo(55, -45); ctx.stroke();
-      ctx.fillStyle = '#8ff3ff'; ctx.fillRect(10, -12, 10, 4);
-    }
-    ctx.restore();
-
-    // Barra de vida jefe
     const barW = 300; const barH = 14; const x = W / 2 - barW / 2; const y = 14;
     ctx.fillStyle = '#333'; ctx.fillRect(x, y, barW, barH);
-    ctx.fillStyle = b.phase === 1 ? '#ff9a4d' : '#b88cff';
+    ctx.fillStyle = b.barColor || (b.phase === 1 ? '#ff9a4d' : '#b88cff');
     ctx.fillRect(x, y, barW * Math.max(0, b.hp / b.maxHp), barH);
     ctx.strokeStyle = '#fff'; ctx.strokeRect(x, y, barW, barH);
     ctx.fillStyle = '#fff'; ctx.font = '12px Arial'; ctx.textAlign = 'center';
-    ctx.fillText(`Nivel ${state.currentLevel} - ${b.name} (Fase ${b.phase}/2)`, W / 2, y + 30);
+    ctx.fillText(`Nivel ${state.currentLevel} - ${b.name} (Fase ${b.phase}/${b.maxPhase || 2})`, W / 2, y + 30);
+    // Aviso de la habilidad activa del jefe (nombre y tiempo restante).
+    if (b.ability && b.ability.remaining > 0) {
+      ctx.fillStyle = b.ability.color || '#ffd34d';
+      ctx.font = 'bold 13px Arial';
+      ctx.fillText(`Habilidad: ${b.ability.name} (${Math.max(0, b.ability.remaining).toFixed(1)}s)`, W / 2, y + 48);
+    }
+    ctx.textAlign = 'left';
+  }
+
+  // Aura/indicadores visuales de la habilidad activa del jefe.
+  function drawBossAbilityFx() {
+    const b = state.boss;
+    if (!b || !b.ability || b.ability.remaining <= 0) return;
+    const t = performance.now() / 1000;
+    const pulse = 0.5 + 0.5 * Math.sin(t * 7);
+    ctx.save();
+    if (b.ability.type === 'escudo') {
+      ctx.strokeStyle = `rgba(102,207,255,${0.6 + 0.3 * pulse})`;
+      ctx.lineWidth = 4;
+      ctx.beginPath(); ctx.arc(b.x, b.y, b.r + 16 + pulse * 4, 0, Math.PI * 2); ctx.stroke();
+      ctx.fillStyle = 'rgba(102,207,255,0.12)';
+      ctx.beginPath(); ctx.arc(b.x, b.y, b.r + 16, 0, Math.PI * 2); ctx.fill();
+    } else if (b.ability.type === 'velocidad') {
+      ctx.strokeStyle = `rgba(255,120,210,${0.4 + 0.3 * pulse})`;
+      ctx.lineWidth = 3; ctx.lineCap = 'round';
+      for (let i = -2; i <= 2; i++) {
+        const ly = b.y + i * (b.r * 0.4);
+        const len = 34 + pulse * 20 + (i % 2 ? 10 : 0);
+        ctx.beginPath(); ctx.moveTo(b.x - b.r - 8, ly); ctx.lineTo(b.x - b.r - 8 - len, ly); ctx.stroke();
+      }
+    } else if (b.ability.type === 'disparos') {
+      ctx.strokeStyle = `rgba(255,200,80,${0.45 + 0.35 * pulse})`;
+      ctx.lineWidth = 2;
+      for (let i = 0; i < 6; i++) {
+        const a = t * 3 + (i / 6) * Math.PI * 2;
+        const rr = b.r + 14;
+        ctx.beginPath(); ctx.arc(b.x + Math.cos(a) * rr, b.y + Math.sin(a) * rr, 3, 0, Math.PI * 2); ctx.stroke();
+      }
+    } else if (b.ability.type === 'multiplicar') {
+      ctx.strokeStyle = `rgba(190,150,255,${0.35 + 0.3 * pulse})`;
+      ctx.lineWidth = 2;
+      for (const off of [-BOSS_CLONE_OFFSET, BOSS_CLONE_OFFSET]) {
+        ctx.beginPath(); ctx.arc(b.x, b.y + off, b.r + 8, 0, Math.PI * 2); ctx.stroke();
+      }
+    }
+    ctx.restore();
+  }
+
+  // Poder "Ruta Segura": proyecta las trayectorias enemigas y resalta carriles libres.
+  function segmentIntersectsRect(x1, y1, x2, y2, rx, ry, rw, rh) {
+    const dx = x2 - x1; const dy = y2 - y1;
+    let t0 = 0; let t1 = 1;
+    const p = [-dx, dx, -dy, dy];
+    const q = [x1 - rx, rx + rw - x1, y1 - ry, ry + rh - y1];
+    for (let i = 0; i < 4; i++) {
+      if (p[i] === 0) { if (q[i] < 0) return false; }
+      else {
+        const r = q[i] / p[i];
+        if (p[i] < 0) { if (r > t1) return false; if (r > t0) t0 = r; }
+        else { if (r < t0) return false; if (r < t1) t1 = r; }
+      }
+    }
+    return t0 <= t1;
+  }
+
+  function drawRouteOverlay() {
+    const mods = window.GamePowers ? window.GamePowers.getModifiers() : null;
+    const remaining = mods && mods.effects ? mods.effects.route : 0;
+    if (!remaining || remaining <= 0) return;
+    const p = state.player;
+    if (!p) return;
+    const now = performance.now() / 1000;
+    const laneW = W / ROUTE_LANES;
+    const bandTop = p.y - ROUTE_BAND_HALF;
+    const bandH = ROUTE_BAND_HALF * 2;
+    const blocked = new Array(ROUTE_LANES).fill(false);
+
+    ctx.save();
+    // 1) Trayectorias futuras de las balas enemigas (lineas rojas punteadas).
+    ctx.lineWidth = 1.5;
+    for (const b of state.enemyBullets) {
+      const ex = b.x + b.vx * ROUTE_LOOKAHEAD;
+      const ey = b.y + b.vy * ROUTE_LOOKAHEAD;
+      ctx.strokeStyle = 'rgba(255,90,90,0.5)';
+      ctx.setLineDash([5, 5]);
+      ctx.beginPath(); ctx.moveTo(b.x, b.y); ctx.lineTo(ex, ey); ctx.stroke();
+      // Punta de flecha al final de la trayectoria.
+      const ang = Math.atan2(b.vy, b.vx);
+      ctx.setLineDash([]);
+      ctx.fillStyle = 'rgba(255,120,120,0.75)';
+      ctx.beginPath();
+      ctx.moveTo(ex, ey);
+      ctx.lineTo(ex - Math.cos(ang - 0.4) * 9, ey - Math.sin(ang - 0.4) * 9);
+      ctx.lineTo(ex - Math.cos(ang + 0.4) * 9, ey - Math.sin(ang + 0.4) * 9);
+      ctx.closePath(); ctx.fill();
+      // Marca los carriles por donde pasara el disparo cerca de la altura del jugador.
+      const pad = (b.r || 4) + 6;
+      for (let i = 0; i < ROUTE_LANES; i++) {
+        if (blocked[i]) continue;
+        if (segmentIntersectsRect(b.x, b.y, ex, ey, i * laneW - pad, bandTop - pad, laneW + pad * 2, bandH + pad * 2)) {
+          blocked[i] = true;
+        }
+      }
+    }
+    ctx.setLineDash([]);
+
+    // 2) Carriles seguros (franjas verdes); el mas cercano a la nave se marca mas fuerte.
+    let nearest = -1; let nearestDist = Infinity;
+    for (let i = 0; i < ROUTE_LANES; i++) {
+      if (blocked[i]) continue;
+      const center = i * laneW + laneW / 2;
+      const d = Math.abs(center - p.x);
+      if (d < nearestDist) { nearestDist = d; nearest = i; }
+    }
+    for (let i = 0; i < ROUTE_LANES; i++) {
+      if (blocked[i]) continue;
+      const lx = i * laneW; const isNear = i === nearest;
+      const pulse = 0.5 + 0.5 * Math.sin(now * 6);
+      ctx.fillStyle = isNear ? `rgba(77,255,184,${0.16 + 0.08 * pulse})` : 'rgba(77,255,184,0.07)';
+      ctx.fillRect(lx + 2, 8, laneW - 4, H - 16);
+      if (isNear) {
+        const cx = lx + laneW / 2;
+        ctx.strokeStyle = `rgba(160,255,214,${0.55 + 0.25 * pulse})`;
+        ctx.lineWidth = 2;
+        ctx.setLineDash([10, 8]);
+        ctx.beginPath(); ctx.moveTo(cx, 10); ctx.lineTo(cx, H - 10); ctx.stroke();
+        // Guia horizontal desde la nave al carril seguro mas cercano.
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([4, 6]);
+        ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(cx, p.y); ctx.stroke();
+        ctx.setLineDash([]);
+        // Flecha indicando hacia donde moverse.
+        const dir = cx >= p.x ? 1 : -1;
+        ctx.fillStyle = `rgba(160,255,214,${0.7 + 0.25 * pulse})`;
+        ctx.beginPath();
+        ctx.moveTo(cx + dir * 14, p.y);
+        ctx.lineTo(cx + dir * 2, p.y - 8);
+        ctx.lineTo(cx + dir * 2, p.y + 8);
+        ctx.closePath(); ctx.fill();
+      } else {
+        ctx.strokeStyle = 'rgba(77,255,184,0.22)';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(lx + 2, 8, laneW - 4, H - 16);
+      }
+    }
+    ctx.restore();
   }
 
   function drawParticles() {
@@ -1477,6 +1434,11 @@
     const hp = p ? Math.max(0, p.hp) : 0;
     ctx.fillText(`HP nave: ${hp}/${CONFIG.PLAYER_MAX_HP}`, 16, 76);
     ctx.fillText(`Nivel: ${getLevel() + 1}`, 16, 100);
+    if (p && p.slowTimer > 0) {
+      ctx.fillStyle = '#7fe8ff';
+      ctx.fillText(`Ralentizado: ${p.slowTimer.toFixed(1)}s`, 16, 124);
+      ctx.fillStyle = '#e8eefc';
+    }
 
     // Los tiempos de habilidades se muestran en el marco, no en texto.
 
@@ -1709,14 +1671,13 @@
     if (state.screen === 'settings') { drawSettings(); drawCursor(); return; }
     drawBackground();
     drawParticles();
-    drawAsteroids();
-    drawSatellites();
-    drawWorms();
-    drawEnemies();
-    drawBoss();
+    if (state.currentLevelDef && state.currentLevelDef.draw) state.currentLevelDef.draw(ctx, api);
+    drawBossAbilityFx();
     if (window.GamePowers) window.GamePowers.draw(ctx);
     drawBullets();
+    drawRouteOverlay();
     drawPlayer();
+    drawBossBar();
     drawHUD();
     drawFuse();
     drawCursor();
@@ -1729,6 +1690,17 @@
     render();
     requestAnimationFrame(loop);
   }
+
+  // Interfaz que el motor expone a los scripts de nivel (levels/level1.js, level2.js...).
+  const api = {
+    state, CONFIG, W, H, canvas, ctx,
+    rand, clamp, dist, wrapCoord,
+    getLevel, enemySpeedMul,
+    spawnParticleBurst, shootEnemy, damagePlayer, addScore,
+    slowPlayer, clearSlow, isPlayerShielded,
+    bossAbilityActive, bossCloneOffsets, bossSpeedMul,
+    maybeDrop(x, y) { if (window.GamePowers) window.GamePowers.maybeDrop(x, y); },
+  };
 
   // Inicio
   state.player = makePlayer();
