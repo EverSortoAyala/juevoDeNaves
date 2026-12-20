@@ -19,6 +19,13 @@
     BOSS_SCORE: 600,
     SATELLITE_BASE_SPEED: 70,
     SATELLITE_SPEED_STEP: 20,
+    // Transformacion en robot: barra de carga, animacion, duracion y efectos.
+    ROBOT_CHARGE_MAX: 2000,
+    ROBOT_DURATION: 30,
+    ROBOT_TRANSFORM_TIME: 1.2,
+    ROBOT_DAMAGE_MUL: 1.10,           // +10% de dano
+    ROBOT_SPEED_MUL: 0.96,            // -4% de velocidad de movimiento
+    ENEMY_SCORE_LEVEL_DROP: 0.08,     // -8% acumulativo por Nivel del HUD
     PLAYER_TURN_SPEED: 3.2,           // rad/s al girar con teclas/botones
     ROTATE_STEP_DEG: 15,              // giro por toque de la tecla de giro
     ROTATE_HOLD_DELAY_MS: 260,        // espera antes de repetir al mantener
@@ -378,6 +385,11 @@
       // Ralentizacion temporal (tentaculo del pulpo en el nivel 2).
       slowTimer: 0,
       slowFactor: 1,
+      // Robot: carga con puntos de enemigos, animacion y tiempo activo.
+      robotCharge: 0,
+      robotTriggered: false,        // la transformacion ya se consumio en esta partida
+      robotTransformTimer: 0,       // segundos que quedan de la animacion
+      robotTimer: 0,                // segundos que quedan como robot
     };
   }
 
@@ -783,12 +795,62 @@
   function getLevel() { return Math.floor(state.score / 300); }
   function enemySpeedMul() { return 1 + getLevel() * 0.12; }
 
+  // Los enemigos dan 8% menos de puntos por cada Nivel del HUD (acumulativo).
+  // Se redondea hacia abajo y siempre se concede al menos 1 punto.
+  function scoreForCurrentLevel(points) {
+    if (!(points > 0)) return 0;
+    const factor = Math.pow(1 - CONFIG.ENEMY_SCORE_LEVEL_DROP, getLevel());
+    return Math.max(1, Math.floor(points * factor));
+  }
+
+  // La barra del robot se llena con los puntos concedidos al destruir enemigos.
+  // Al completar 2000 se inicia la animacion; solo puede ocurrir una vez por partida.
+  function addRobotCharge(points) {
+    const p = state.player;
+    if (!p || p.robotTriggered || !(points > 0) || state.gameOver || state.win) return;
+    p.robotCharge = Math.min(CONFIG.ROBOT_CHARGE_MAX, p.robotCharge + points);
+    if (p.robotCharge < CONFIG.ROBOT_CHARGE_MAX) return;
+    p.robotTriggered = true;
+    p.robotTransformTimer = CONFIG.ROBOT_TRANSFORM_TIME;
+    spawnParticleBurst(p.x, p.y, '#9fe8ff', 18);
+    spawnParticleBurst(p.x, p.y, '#ffd34d', 14);
+  }
+
   function addScore(points) {
-    state.score += points;
+    const awarded = scoreForCurrentLevel(points);
+    state.score += awarded;
     state.levelSpeedBonus = getLevel() * CONFIG.SATELLITE_SPEED_STEP;
+    addRobotCharge(awarded);
     // Cada nivel decide si con este puntaje aparece su jefe.
     const def = state.currentLevelDef;
     if (def && def.onScore) def.onScore(api);
+  }
+
+  // El robot esta activo solo despues de terminar la animacion de transformacion.
+  function isRobotActive() {
+    return !!(state.player && state.player.robotTimer > 0);
+  }
+
+  function robotSpeedMul() {
+    return isRobotActive() ? CONFIG.ROBOT_SPEED_MUL : 1;
+  }
+
+  function updateRobotTimers(dt) {
+    const p = state.player;
+    if (!p) return;
+    if (p.robotTransformTimer > 0) {
+      p.robotTransformTimer = Math.max(0, p.robotTransformTimer - dt);
+      if (p.robotTransformTimer === 0) {
+        p.robotTimer = CONFIG.ROBOT_DURATION;
+        spawnParticleBurst(p.x, p.y, '#9fe8ff', 22);
+        spawnParticleBurst(p.x, p.y, '#ffd34d', 16);
+      }
+      return;
+    }
+    if (p.robotTimer > 0) {
+      p.robotTimer = Math.max(0, p.robotTimer - dt);
+      if (p.robotTimer === 0) spawnParticleBurst(p.x, p.y, '#9fe8ff', 14);
+    }
   }
 
   // --- Ralentizacion del jugador (la usa el pulpo del nivel 2) ---
@@ -896,13 +958,15 @@
     const sin = Math.sin(angle);
     const px = -sin * sideOffset;
     const py = cos * sideOffset;
+    const dmgMul = isRobotActive() ? CONFIG.ROBOT_DAMAGE_MUL : 1;
     state.bullets.push({
       x: x + cos * nose + px,
       y: y + sin * nose + py,
       vx: cos * speed,
       vy: sin * speed,
       r: 4,
-      dmg: CONFIG.PLAYER_BULLET_DMG,
+      // El +10% del robot se fija al disparar; las balas anteriores no cambian.
+      dmg: Math.round(CONFIG.PLAYER_BULLET_DMG * dmgMul),
     });
   }
 
@@ -989,6 +1053,9 @@
       return;
     }
 
+    // Timers del robot: se pausan solos mientras la nave esta explotando.
+    updateRobotTimers(dt);
+
     const mods = window.GamePowers ? window.GamePowers.getModifiers() : { speedMul: 1, doubleShot: false, tripleShips: false, shieldActive: false, effects: {} };
 
     // Ralentizacion temporal (agarre del pulpo): afecta teclado y mouse.
@@ -997,8 +1064,9 @@
       if (p.slowTimer === 0) p.slowFactor = 1;
     }
     const slowMul = p.slowTimer > 0 ? p.slowFactor : 1;
+    const robotMul = robotSpeedMul();
 
-    const speed = CONFIG.PLAYER_SPEED * mods.speedMul * slowMul;
+    const speed = CONFIG.PLAYER_SPEED * mods.speedMul * slowMul * robotMul;
     // Movimiento direccional (teclas o botones) y movimiento directo del mouse.
     const moveX = (isHeld('moveRight') ? 1 : 0) - (isHeld('moveLeft') ? 1 : 0);
     const moveY = (isHeld('moveDown') ? 1 : 0) - (isHeld('moveUp') ? 1 : 0);
@@ -1009,8 +1077,10 @@
       p.y = wrapCoord(p.y + (moveY / len) * speed * dt, H);
     }
     if (state.mouse.dx !== 0 || state.mouse.dy !== 0) {
-      p.x = wrapCoord(p.x + state.mouse.dx * slowMul, W);
-      p.y = wrapCoord(p.y + state.mouse.dy * slowMul, H);
+      // El -4% del robot tambien se aplica al movimiento directo con mouse.
+      const mouseMul = slowMul * robotMul;
+      p.x = wrapCoord(p.x + state.mouse.dx * mouseMul, W);
+      p.y = wrapCoord(p.y + state.mouse.dy * mouseMul, H);
       state.mouse.dx = 0;
       state.mouse.dy = 0;
     }
@@ -1119,6 +1189,98 @@
     ctx.restore();
   }
 
+  // Robot generico de respaldo (coordenadas locales: centro 0,0 y frente hacia +X).
+  function drawRobotShapeAt(x, y, angle, scale, r, bodyColor, alpha) {
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.translate(x, y);
+    ctx.rotate(angle || 0);
+    ctx.scale(scale * (r / 18), scale * (r / 18));
+    // Piernas y botas.
+    ctx.fillStyle = '#28364d';
+    ctx.fillRect(-17, -14, 12, 6); ctx.fillRect(-17, 8, 12, 6);
+    ctx.fillStyle = '#3d5273';
+    ctx.fillRect(-21, -15, 5, 8); ctx.fillRect(-21, 7, 5, 8);
+    // Mochila.
+    ctx.fillStyle = '#1b2a44';
+    ctx.fillRect(-19, -7, 7, 14);
+    // Torso acorazado.
+    ctx.fillStyle = bodyColor;
+    ctx.beginPath();
+    ctx.moveTo(-10, -11); ctx.lineTo(7, -11); ctx.lineTo(12, -6); ctx.lineTo(12, 6); ctx.lineTo(7, 11); ctx.lineTo(-10, 11); ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = '#162235'; ctx.lineWidth = 2; ctx.stroke();
+    // Panel y nucleo.
+    ctx.fillStyle = '#1f3047'; ctx.fillRect(-7, -5, 10, 10);
+    ctx.fillStyle = '#8fe8ff'; ctx.beginPath(); ctx.arc(-2, 0, 3.5, 0, Math.PI * 2); ctx.fill();
+    // Hombros y canones.
+    ctx.fillStyle = '#344a68';
+    ctx.beginPath(); ctx.arc(-1, -13, 5, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(-1, 13, 5, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#26364d';
+    ctx.fillRect(0, -17, 14, 5); ctx.fillRect(0, 12, 14, 5);
+    ctx.fillStyle = '#8fe8ff';
+    ctx.fillRect(13, -17, 4, 5); ctx.fillRect(13, 12, 4, 5);
+    // Cabeza y visor.
+    ctx.fillStyle = '#dff3ff'; ctx.fillRect(8, -6.5, 10, 13);
+    ctx.fillStyle = '#55d9ff'; ctx.fillRect(14, -4, 4, 8);
+    ctx.fillStyle = '#ffffff'; ctx.fillRect(15, -3, 1.5, 3);
+    ctx.restore();
+  }
+
+  // Pinta el robot del nivel activo. Si el nivel no define drawRobot, usa el generico.
+  function drawPlayerRobot(p, bodyColor) {
+    const def = state.currentLevelDef;
+    const info = { x: p.x, y: p.y, angle: p.angle || 0, r: p.r, color: bodyColor, time: performance.now() / 1000 };
+    if (def && typeof def.drawRobot === 'function') {
+      ctx.save();
+      ctx.translate(p.x, p.y);
+      ctx.rotate(p.angle || 0);
+      ctx.scale(p.r / 18, p.r / 18);
+      def.drawRobot(ctx, info);
+      ctx.restore();
+      return;
+    }
+    drawRobotShapeAt(p.x, p.y, p.angle, 1, p.r, bodyColor, 1);
+  }
+
+  // Animacion breve de ensamblaje: anillos, fragmentos y brillo antes del robot.
+  function drawRobotTransformFx(p) {
+    const total = CONFIG.ROBOT_TRANSFORM_TIME;
+    if (!(p.robotTransformTimer > 0) || total <= 0) return;
+    const progress = clamp(1 - p.robotTransformTimer / total, 0, 1);
+    const now = performance.now() / 1000;
+    ctx.save();
+    ctx.translate(p.x, p.y);
+
+    // Halo creciente detras del ensamblaje.
+    const pulse = 0.5 + 0.5 * Math.sin(now * 16);
+    ctx.globalAlpha = 0.12 + progress * 0.22;
+    ctx.fillStyle = '#7fe8ff';
+    ctx.beginPath(); ctx.arc(0, 0, p.r + 14 + pulse * 4, 0, Math.PI * 2); ctx.fill();
+
+    // Anillos que se expanden desde la nave.
+    ctx.lineWidth = 2.5;
+    for (let i = 0; i < 3; i++) {
+      const phase = ((progress * 2.2) + i / 3) % 1;
+      ctx.globalAlpha = (1 - phase) * 0.8;
+      ctx.strokeStyle = i % 2 === 0 ? '#9fe8ff' : '#ffd34d';
+      ctx.beginPath(); ctx.arc(0, 0, p.r + 6 + phase * 34, 0, Math.PI * 2); ctx.stroke();
+    }
+
+    // Piezas metalicas que giran y se acercan al centro.
+    ctx.globalAlpha = 0.55 + progress * 0.45;
+    ctx.rotate(progress * Math.PI * 2);
+    ctx.fillStyle = '#e8f6ff';
+    for (let i = 0; i < 6; i++) {
+      ctx.save();
+      ctx.rotate((i / 6) * Math.PI * 2);
+      ctx.fillRect(14 + (1 - progress) * 28, -2, 6, 4);
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
   function drawPlayer() {
     const p = state.player;
     if (!p || p.exploding > 0) return;
@@ -1141,7 +1303,10 @@
       ctx.beginPath(); ctx.arc(p.x, p.y, p.r + 8, 0, Math.PI * 2); ctx.stroke();
       ctx.restore();
     }
-    drawShipShapeAt(p.x, p.y, p.angle, 1, p.r, bodyColor, 1);
+    if (isRobotActive()) drawPlayerRobot(p, bodyColor);
+    else drawShipShapeAt(p.x, p.y, p.angle, 1, p.r, bodyColor, 1);
+    // Durante la animacion la nave sigue siendo la normal; al terminar aparece el robot.
+    drawRobotTransformFx(p);
 
     // Indicador visual de ralentizacion (agarre del pulpo).
     if (p.slowTimer > 0) {
@@ -1164,7 +1329,11 @@
   function drawBullets() {
     ctx.fillStyle = '#ffe86b';
     for (const b of state.bullets) { ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2); ctx.fill(); }
-    const kindColors = { sword: '#d9b3ff', ice: '#bff4ff', water: '#4fd6ff', bubble: '#9ff0ff', cannon: '#ffb347' };
+    const kindColors = {
+      sword: '#d9b3ff', ice: '#bff4ff', water: '#4fd6ff', bubble: '#9ff0ff', cannon: '#ffb347',
+      // Proyectiles de los jefes fusionados.
+      rock: '#c9b18a', lash: '#a8ff6b', abyss: '#c88bff', missile: '#ffcf7a',
+    };
     for (const b of state.enemyBullets) {
       ctx.fillStyle = b.kind ? (kindColors[b.kind] || '#ff7b7b') : (b.sword ? '#d9b3ff' : '#ff7b7b');
       ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2); ctx.fill();
@@ -1426,6 +1595,38 @@
     ctx.restore();
   }
 
+  // Barra del robot: carga con puntos de enemigos, animacion, tiempo activo o "usado".
+  function drawRobotBar(p) {
+    if (!p) return;
+    const x = 16; const y = 128; const barW = 190; const barH = 10;
+    const active = p.robotTimer > 0;
+    const transforming = p.robotTransformTimer > 0;
+    const used = !!p.robotTriggered && !transforming && !active;
+    const charge = Math.min(CONFIG.ROBOT_CHARGE_MAX, Math.max(0, p.robotCharge || 0));
+    const ratio = active
+      ? clamp(p.robotTimer / CONFIG.ROBOT_DURATION, 0, 1)
+      : (used ? 1 : clamp(charge / CONFIG.ROBOT_CHARGE_MAX, 0, 1));
+    let label = `Robot: ${Math.floor(charge)}/${CONFIG.ROBOT_CHARGE_MAX}`;
+    let color = '#7fd7ff';
+    if (transforming) { label = 'Robot: transformando...'; color = '#ffd34d'; }
+    else if (active) { label = `Robot: ${p.robotTimer.toFixed(1)}s`; color = fuseColor(ratio); }
+    else if (used) { label = 'Robot: usado'; color = '#5f7088'; }
+
+    ctx.save();
+    ctx.font = '14px Arial'; ctx.textAlign = 'left';
+    ctx.fillStyle = active || transforming ? color : '#e8eefc';
+    ctx.fillText(label, x, y - 6);
+    // Fondo y relleno de la barra.
+    ctx.fillStyle = '#141c28'; ctx.fillRect(x, y, barW, barH);
+    ctx.fillStyle = color;
+    if (transforming) ctx.globalAlpha = 0.55 + 0.45 * (0.5 + 0.5 * Math.sin(performance.now() / 1000 * 12));
+    if (ratio > 0) ctx.fillRect(x, y, barW * ratio, barH);
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = transforming ? '#ffd34d' : '#5a6a80'; ctx.lineWidth = 1;
+    ctx.strokeRect(x, y, barW, barH);
+    ctx.restore();
+  }
+
   function drawHUD() {
     const p = state.player;
     ctx.fillStyle = '#e8eefc'; ctx.font = '18px Arial'; ctx.textAlign = 'left';
@@ -1434,9 +1635,11 @@
     const hp = p ? Math.max(0, p.hp) : 0;
     ctx.fillText(`HP nave: ${hp}/${CONFIG.PLAYER_MAX_HP}`, 16, 76);
     ctx.fillText(`Nivel: ${getLevel() + 1}`, 16, 100);
+    drawRobotBar(p);
     if (p && p.slowTimer > 0) {
+      ctx.font = '18px Arial';
       ctx.fillStyle = '#7fe8ff';
-      ctx.fillText(`Ralentizado: ${p.slowTimer.toFixed(1)}s`, 16, 124);
+      ctx.fillText(`Ralentizado: ${p.slowTimer.toFixed(1)}s`, 16, 160);
       ctx.fillStyle = '#e8eefc';
     }
 

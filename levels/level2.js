@@ -30,7 +30,8 @@
   const ORCA_BASE_SPEED = 100;
   const ORCA_MAX_SPEED = 240;
   // Medusas espaciales: muchas a la vez; explotan al tocarlas o al recibir disparos.
-  const JELLY_MAX = 8;
+  const JELLY_MAX = 10;
+  const JELLY_MAX_FUSION = 12;
   const JELLY_MAX_BOSS = 4;
   const JELLY_HP = 20;
   const JELLY_SCORE = 5;
@@ -52,6 +53,11 @@
   const MISSILE_SPEED = 230;
   const MISSILE_DMG = 45;
   const MISSILE_LIFE = 5.5;
+  // Fase de fusion y jefe final del nivel.
+  const FUSION_MERGE_TIME = 1.8;
+  const FUSION_BOSS_HP_MULT = 1.4;    // 1.4 * BOSS_MAX_HP = 2800
+  const FUSION_BOSS_SCORE = 600;
+  const FUSION_BOSS_CONTACT_DMG = 85;
 
   // Estado interno del nivel (se reinicia en cada partida).
   let L = null;
@@ -65,6 +71,11 @@
       timers: { shark: 2.0, sword: 4.5, octopus: 4.0, orca: 6.0, jelly: 0.6, fish: 5.0 },
       grab: null,
       t: 0,
+      // enemies -> boss -> fusion (oleadas) -> merging (animacion) -> finalBoss
+      stage: 'enemies',
+      bannerTimer: 0,
+      mergeTimer: 0,
+      fusionCore: null,
     };
   }
 
@@ -149,7 +160,7 @@
   function spawnBoss(api) {
     const W = api.W; const H = api.H;
     api.state.boss = {
-      type: 'penguin', phase: 1, maxPhase: 2,
+      type: 'penguin', phase: 1, maxPhase: 3,
       name: 'Pingüino con Parche y Bigote',
       x: W + 130, y: H / 2, vx: -60, vy: 52, r: 52,
       hp: api.CONFIG.BOSS_MAX_HP, maxHp: api.CONFIG.BOSS_MAX_HP,
@@ -187,6 +198,75 @@
     api.spawnParticleBurst(b.x, b.y, '#ffffff', 20);
     // Al salir el caballito de mar aparece un submarino nuevo.
     spawnSubmarine(api);
+  }
+
+  // --- Fase de fusion y jefe final ---
+  // Al caer la fase 2 se entrega su recompensa y empiezan oleadas densas que
+  // llenan la barra Robot. Al llegar a 2000 los enemigos se fusionan en el jefe final.
+  function startFusionPhase(api) {
+    const b = api.state.boss;
+    const reward = b ? (b.score || 0) : 0;
+    L.stage = 'fusion';
+    api.state.boss = null;
+    releaseGrab(api);
+    L.tentacles = []; L.missiles = []; L.blasts = [];
+    api.state.enemyBullets = [];
+    L.bannerTimer = 3.2;
+    L.mergeTimer = 0;
+    L.fusionCore = null;
+
+    // Aparicion inicial para que la fase arranque con accion.
+    spawnShark(api); spawnSwordfish(api); spawnFish(api);
+    for (let i = 0; i < 3; i++) spawnJelly(api);
+    L.timers.shark = 1.2; L.timers.sword = 1.8; L.timers.octopus = 2.4;
+    L.timers.orca = 3.0; L.timers.jelly = 1.0; L.timers.fish = 1.6;
+
+    if (reward > 0) api.addScore(reward);
+    api.spawnParticleBurst(api.W - 180, api.H / 2, '#7fe8ff', 30);
+    api.spawnParticleBurst(api.W - 180, api.H / 2, '#ff8fe0', 20);
+  }
+
+  // Los enemigos restantes son absorbidos por el nucleo de fusion.
+  function beginMerging(api) {
+    const cx = api.W - 180; const cy = api.H / 2;
+    releaseGrab(api);
+    L.stage = 'merging';
+    L.mergeTimer = FUSION_MERGE_TIME;
+    L.bannerTimer = 0;
+    L.fusionCore = { x: cx, y: cy };
+    for (const m of L.mobs) {
+      const colors = { shark: '#8fd3ff', swordfish: '#9fe6ff', octopus: '#c88bff', orca: '#d9ecff', jelly: '#ff8fe0', fish: '#ffd08a', submarine: '#ffcf7a' };
+      api.spawnParticleBurst(m.x, m.y, colors[m.kind] || '#d9ecff', 8);
+    }
+    L.mobs = []; L.tentacles = []; L.missiles = []; L.blasts = [];
+    api.state.enemyBullets = [];
+    api.spawnParticleBurst(cx, cy, '#7fe8ff', 36);
+    api.spawnParticleBurst(cx, cy, '#ff8fe0', 24);
+  }
+
+  function updateMerging(dt, api) {
+    L.mergeTimer -= dt;
+    if (L.mergeTimer > 0) return;
+    L.mergeTimer = 0;
+    L.fusionCore = null;
+    L.stage = 'finalBoss';
+    spawnFusionBoss(api);
+  }
+
+  function spawnFusionBoss(api) {
+    const hp = Math.round(api.CONFIG.BOSS_MAX_HP * FUSION_BOSS_HP_MULT);
+    const cx = api.W - 180; const cy = api.H / 2;
+    api.state.boss = {
+      type: 'abyssLeviathan', phase: 3, maxPhase: 3,
+      name: 'Leviatán Marino Fusionado',
+      x: api.W + 170, y: cy, vx: -65, vy: 50, r: 70,
+      hp, maxHp: hp, score: FUSION_BOSS_SCORE, contactDmg: FUSION_BOSS_CONTACT_DMG,
+      barColor: '#7fffe0', enter: true, fireCooldown: 1.2, bubbleCd: 3.2, tentacleCd: 4.2, missileCd: 5.0, t: 0,
+      ai: { mode: 'final', modeT: 0 },
+    };
+    api.spawnParticleBurst(cx, cy, '#7fe8ff', 44);
+    api.spawnParticleBurst(cx, cy, '#ff8fe0', 30);
+    api.spawnParticleBurst(cx, cy, '#ffffff', 18);
   }
 
   // --- Update de mobs ---
@@ -390,6 +470,82 @@
     api.clearSlow();
   }
 
+  // Jefe fusionado (fase 3): chorros de agua, anillo de burbujas, tentaculos y misiles.
+  function updateFusionLeviathan(b, bdt, api, doubleShot, cloneOrigins) {
+    const W = api.W; const H = api.H; const p = api.state.player;
+    const anchorX = W - 190;
+    b.y += b.vy * bdt;
+    if (b.y < b.r + 30 || b.y > H - b.r - 30) b.vy *= -1;
+    b.y = api.clamp(b.y, b.r + 30, H - b.r - 30);
+    b.x += (anchorX + Math.sin(b.t * 0.75) * 24 - b.x) * Math.min(1, bdt * 2);
+
+    // Canones de agua apuntados (con "Disparos" salen 3 proyectiles por canon).
+    b.fireCooldown -= bdt;
+    if (b.fireCooldown <= 0) {
+      const extraAngles = doubleShot ? [-0.12, 0, 0.12] : [0];
+      for (const oy of cloneOrigins) {
+        const oyWorld = b.y + oy;
+        const muzzles = [{ x: b.x - 52, y: oyWorld - 18 }, { x: b.x - 52, y: oyWorld + 20 }];
+        for (let i = 0; i < muzzles.length; i++) {
+          const mz = muzzles[i];
+          const base = Math.atan2(p.y - mz.y, p.x - mz.x) + (i === 0 ? 0.05 : -0.05);
+          for (const da of extraAngles) {
+            const ang = base + da;
+            api.state.enemyBullets.push({ x: mz.x, y: mz.y, vx: Math.cos(ang) * 295, vy: Math.sin(ang) * 295, r: 6, dmg: 28, kind: 'water' });
+          }
+        }
+      }
+      b.fireCooldown = 1.2;
+    }
+
+    // Anillo de burbujas.
+    b.bubbleCd -= bdt;
+    if (b.bubbleCd <= 0) {
+      const n = doubleShot ? 18 : 12;
+      for (const oy of cloneOrigins) {
+        for (let i = 0; i < n; i++) {
+          const ang = (i / n) * Math.PI * 2 + b.t;
+          api.state.enemyBullets.push({ x: b.x, y: b.y + oy, vx: Math.cos(ang) * 140, vy: Math.sin(ang) * 140, r: 7, dmg: 20, kind: 'bubble' });
+        }
+      }
+      b.bubbleCd = 4.4;
+    }
+
+    // Tentaculos abisales en espiral.
+    b.tentacleCd -= bdt;
+    if (b.tentacleCd <= 0) {
+      const arms = doubleShot ? 4 : 3;
+      const perArm = doubleShot ? 4 : 3;
+      for (const oy of cloneOrigins) {
+        for (let a = 0; a < arms; a++) {
+          for (let s = 0; s < perArm; s++) {
+            const ang = b.t * 0.9 + (a / arms) * Math.PI * 2 + s * 0.25;
+            const spd = 150 + s * 35;
+            api.state.enemyBullets.push({ x: b.x, y: b.y + oy, vx: Math.cos(ang) * spd, vy: Math.sin(ang) * spd, r: 6, dmg: 28, kind: 'abyss' });
+          }
+        }
+      }
+      b.tentacleCd = 4.6;
+    }
+
+    // Salva de misiles del submarino fusionado.
+    b.missileCd -= bdt;
+    if (b.missileCd <= 0) {
+      const count = doubleShot ? 3 : 2;
+      for (const oy of cloneOrigins) {
+        const oyWorld = b.y + oy;
+        for (let i = 0; i < count; i++) {
+          const base = Math.atan2(p.y - oyWorld, p.x - (b.x - b.r * 0.6)) + (i - (count - 1) / 2) * 0.16;
+          api.state.enemyBullets.push({
+            x: b.x - b.r * 0.6, y: oyWorld + (i % 2 === 0 ? -18 : 18),
+            vx: Math.cos(base) * 225, vy: Math.sin(base) * 225, r: 8, dmg: 40, kind: 'missile',
+          });
+        }
+      }
+      b.missileCd = 5.4;
+    }
+  }
+
   function updateBoss(dt, api) {
     const b = api.state.boss;
     if (!b) return;
@@ -403,8 +559,9 @@
     b.ai.modeT += bdt;
 
     if (b.enter) {
+      const enterX = b.phase === 3 ? W - 190 : W - 170;
       b.x += b.vx * bdt;
-      if (b.x <= W - 170) { b.x = W - 170; b.enter = false; }
+      if (b.x <= enterX) { b.x = enterX; b.enter = false; }
     } else if (b.phase === 1) {
       // --- Fase 1: Pinguino ---
       const anchorX = W - 170;
@@ -455,7 +612,7 @@
         }
         b.fireCooldown = 1.15;
       }
-    } else {
+    } else if (b.phase === 2) {
       // --- Fase 2: Caballito de mar con 2 canones de agua ---
       const anchorX = W - 170;
       b.y += b.vy * bdt;
@@ -499,6 +656,9 @@
         }
         b.bubbleCd = 4.6;
       }
+    } else {
+      // --- Fase 3: Leviatan Marino Fusionado ---
+      updateFusionLeviathan(b, bdt, api, doubleShot, cloneOrigins);
     }
   }
 
@@ -506,34 +666,48 @@
   function update(dt, api) {
     const state = api.state; const p = state.player;
     L.t += dt;
+    if (L.bannerTimer > 0) L.bannerTimer = Math.max(0, L.bannerTimer - dt);
 
-    // Spawns: tiburones, peces espada, pulpos, orcas y peces con canon.
-    // Durante el jefe siguen saliendo, pero con topes reducidos (3 cazadores, 1 por tipo).
-    L.timers.shark -= dt; L.timers.sword -= dt; L.timers.octopus -= dt; L.timers.orca -= dt;
-    L.timers.jelly -= dt; L.timers.fish -= dt;
-    const bossActive = !!state.boss;
-    let hunters = L.mobs.reduce((n, m) => n + (m.kind === 'shark' || m.kind === 'swordfish' || m.kind === 'octopus' || m.kind === 'orca' || m.kind === 'fish' ? 1 : 0), 0);
-    const maxHunters = bossActive ? 3 : 5;
-    if (L.timers.shark <= 0 && countKind('shark') < (bossActive ? 1 : 2) && hunters < maxHunters) {
-      spawnShark(api); hunters++; L.timers.shark = bossActive ? api.rand(4.0, 5.5) : api.rand(2.2, 3.4);
-    }
-    if (L.timers.sword <= 0 && countKind('swordfish') < (bossActive ? 1 : 2) && hunters < maxHunters) {
-      spawnSwordfish(api); hunters++; L.timers.sword = bossActive ? api.rand(5.0, 6.5) : api.rand(4.5, 6.5);
-    }
-    if (L.timers.octopus <= 0 && countKind('octopus') < 1 && hunters < maxHunters) {
-      spawnOctopus(api); hunters++; L.timers.octopus = bossActive ? api.rand(6.0, 8.0) : api.rand(4.5, 6.5);
-    }
-    if (L.timers.orca <= 0 && countKind('orca') < 1 && hunters < maxHunters) {
-      spawnOrca(api); hunters++; L.timers.orca = bossActive ? api.rand(8.0, 10.0) : api.rand(6.5, 9.0);
-    }
-    if (L.timers.fish <= 0 && countKind('fish') < (bossActive ? 1 : 2) && hunters < maxHunters) {
-      spawnFish(api); hunters++; L.timers.fish = bossActive ? api.rand(6.0, 8.0) : api.rand(4.5, 6.5);
-    }
-    // Medusas: muchas durante el juego normal y algunas durante el jefe.
-    const jellyCap = state.boss ? JELLY_MAX_BOSS : JELLY_MAX;
-    if (L.timers.jelly <= 0 && countKind('jelly') < jellyCap) {
-      spawnJelly(api);
-      L.timers.jelly = state.boss ? api.rand(1.6, 2.6) : api.rand(0.55, 1.1);
+    // Spawns: solo antes del jefe, durante el jefe original o en la fase de fusion.
+    // Durante el jefe fusionado y la animacion de convergencia no salen enemigos.
+    if (L.stage === 'enemies' || L.stage === 'boss' || L.stage === 'fusion') {
+      const bossActive = L.stage === 'boss';
+      const fusion = L.stage === 'fusion';
+      const maxHunters = bossActive ? 3 : (fusion ? 7 : 6);
+      const capShark = bossActive ? 1 : (fusion ? 3 : 3);
+      const capSword = bossActive ? 1 : (fusion ? 3 : 2);
+      const capOctopus = bossActive ? 1 : (fusion ? 2 : 1);
+      const capFish = bossActive ? 1 : 2;
+      const rate = bossActive
+        ? { shark: [4.0, 5.5], sword: [5.0, 6.5], octopus: [6.0, 8.0], orca: [8.0, 10.0], fish: [6.0, 8.0], jelly: [1.6, 2.6] }
+        : (fusion
+          ? { shark: [1.2, 1.9], sword: [2.4, 3.6], octopus: [2.8, 4.2], orca: [4.2, 6.0], fish: [2.4, 3.6], jelly: [0.35, 0.7] }
+          : { shark: [1.8, 2.8], sword: [3.8, 5.5], octopus: [4.0, 6.0], orca: [6.0, 8.0], fish: [3.8, 5.5], jelly: [0.45, 0.9] });
+
+      L.timers.shark -= dt; L.timers.sword -= dt; L.timers.octopus -= dt; L.timers.orca -= dt;
+      L.timers.jelly -= dt; L.timers.fish -= dt;
+      let hunters = L.mobs.reduce((n, m) => n + (m.kind === 'shark' || m.kind === 'swordfish' || m.kind === 'octopus' || m.kind === 'orca' || m.kind === 'fish' ? 1 : 0), 0);
+      if (L.timers.shark <= 0 && countKind('shark') < capShark && hunters < maxHunters) {
+        spawnShark(api); hunters++; L.timers.shark = api.rand(rate.shark[0], rate.shark[1]);
+      }
+      if (L.timers.sword <= 0 && countKind('swordfish') < capSword && hunters < maxHunters) {
+        spawnSwordfish(api); hunters++; L.timers.sword = api.rand(rate.sword[0], rate.sword[1]);
+      }
+      if (L.timers.octopus <= 0 && countKind('octopus') < capOctopus && hunters < maxHunters) {
+        spawnOctopus(api); hunters++; L.timers.octopus = api.rand(rate.octopus[0], rate.octopus[1]);
+      }
+      if (L.timers.orca <= 0 && countKind('orca') < 1 && hunters < maxHunters) {
+        spawnOrca(api); hunters++; L.timers.orca = api.rand(rate.orca[0], rate.orca[1]);
+      }
+      if (L.timers.fish <= 0 && countKind('fish') < capFish && hunters < maxHunters) {
+        spawnFish(api); hunters++; L.timers.fish = api.rand(rate.fish[0], rate.fish[1]);
+      }
+      // Medusas: muchas durante el juego normal/fusion y algunas durante el jefe.
+      const jellyCap = bossActive ? JELLY_MAX_BOSS : (fusion ? JELLY_MAX_FUSION : JELLY_MAX);
+      if (L.timers.jelly <= 0 && countKind('jelly') < jellyCap) {
+        spawnJelly(api);
+        L.timers.jelly = api.rand(rate.jelly[0], rate.jelly[1]);
+      }
     }
 
     for (const m of L.mobs) {
@@ -564,6 +738,10 @@
       const o = L.grab.octopus;
       if (L.grab.remaining <= 0 || p.exploding > 0 || p.slowTimer <= 0 || !L.mobs.includes(o)) releaseGrab(api);
     }
+
+    // Al llenarse la barra Robot (2000) los enemigos empiezan a fusionarse.
+    if (L.stage === 'fusion' && p && p.robotCharge >= api.CONFIG.ROBOT_CHARGE_MAX) beginMerging(api);
+    if (L.stage === 'merging') updateMerging(dt, api);
 
     updateBoss(dt, api);
   }
@@ -1177,6 +1355,171 @@
     ctx.restore();
   }
 
+  // Robot marino del nivel 2. Coordenadas locales: centro (0,0) y frente hacia +X.
+  // El motor ya aplica traslacion, giro y escala; el color indica la vida de la nave.
+  function drawMarineRobot(ctx, info) {
+    const t = info.time || 0;
+    const pulse = 0.5 + 0.5 * Math.sin(t * 6);
+    ctx.save();
+    // Cola trasera.
+    ctx.fillStyle = 'rgba(79,214,255,0.55)';
+    ctx.beginPath(); ctx.moveTo(-10, 0); ctx.lineTo(-25, -11); ctx.lineTo(-20, 0); ctx.lineTo(-25, 11); ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = '#7fe8ff'; ctx.lineWidth = 1.5; ctx.stroke();
+    // Piernas y aletas.
+    ctx.fillStyle = '#15324a';
+    ctx.fillRect(-16, -14, 10, 6); ctx.fillRect(-16, 8, 10, 6);
+    ctx.fillStyle = info.color;
+    ctx.beginPath(); ctx.ellipse(-20, -14, 5, 3, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(-20, 14, 5, 3, 0, 0, Math.PI * 2); ctx.fill();
+    // Torso acorazado con el color de vida.
+    ctx.fillStyle = info.color;
+    ctx.beginPath();
+    ctx.moveTo(-10, -10); ctx.lineTo(5, -10); ctx.lineTo(11, -6); ctx.lineTo(12, 0); ctx.lineTo(11, 6); ctx.lineTo(5, 10); ctx.lineTo(-10, 10); ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = '#0d2238'; ctx.lineWidth = 2; ctx.stroke();
+    // Arnés y burbuja central.
+    ctx.fillStyle = '#12314b'; ctx.fillRect(-8, -5, 11, 10);
+    ctx.fillStyle = '#9ff0ff'; ctx.beginPath(); ctx.arc(-2.5, 0, 3.5, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#ffffff'; ctx.beginPath(); ctx.arc(-3.5, -1, 1.3, 0, Math.PI * 2); ctx.fill();
+    // Aletas laterales.
+    ctx.fillStyle = '#1d4766';
+    ctx.beginPath(); ctx.moveTo(-8, -11); ctx.lineTo(3, -18); ctx.lineTo(1, -11); ctx.closePath(); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(-8, 11); ctx.lineTo(3, 18); ctx.lineTo(1, 11); ctx.closePath(); ctx.fill();
+    // Canones de agua.
+    ctx.fillStyle = '#14344f';
+    ctx.fillRect(1, -17, 16, 5); ctx.fillRect(1, 12, 16, 5);
+    ctx.fillStyle = '#4fd6ff';
+    ctx.fillRect(15, -17, 4, 5); ctx.fillRect(15, 12, 4, 5);
+    // Casco/domo con visor.
+    ctx.fillStyle = '#d6f8ff'; ctx.beginPath(); ctx.arc(11, 0, 8, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#0d2238'; ctx.lineWidth = 2; ctx.stroke();
+    ctx.fillStyle = '#46c9f2'; ctx.beginPath(); ctx.arc(12, 0, 5, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,0.8)'; ctx.beginPath(); ctx.arc(13.5, -2, 1.6, 0, Math.PI * 2); ctx.fill();
+    // Burbujas animadas alrededor del robot.
+    ctx.fillStyle = `rgba(159,240,255,${0.35 + 0.35 * pulse})`;
+    for (let i = 0; i < 3; i++) {
+      const bx = -23 + Math.sin(t * 3 + i * 2) * 3;
+      const by = -10 + i * 9;
+      ctx.beginPath(); ctx.arc(bx, by, 1.5 + i * 0.4, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  // Jefe fusionado: cuerpo de tiburon/submarino, domo de medusa, tentaculos y canones.
+  function drawFusionLeviathan(ctx, b, yOffset = 0) {
+    const t = b.t || 0;
+    const r = b.r || 70;
+    const bob = Math.sin(t * 3) * 4;
+    ctx.save();
+    ctx.translate(b.x, b.y + yOffset + bob);
+
+    // Tentaculos abisales por detras.
+    for (let i = 0; i < 4; i++) {
+      const baseY = (i - 1.5) * 24;
+      const sway = Math.sin(t * 3 + i * 1.7) * 12;
+      const col = i % 2 === 0 ? '#c88bff' : '#9b6bff';
+      ctx.strokeStyle = col; ctx.lineWidth = 9; ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(-r * 0.4, baseY * 0.6);
+      ctx.quadraticCurveTo(-r - 10, baseY + sway, -r - 30, baseY + sway * 1.3);
+      ctx.stroke();
+      ctx.fillStyle = '#ffb3ff';
+      ctx.beginPath(); ctx.arc(-r - 26, baseY + sway * 1.25, 3, 0, Math.PI * 2); ctx.fill();
+    }
+
+    // Aleta trasera.
+    ctx.fillStyle = '#1d5f7c';
+    ctx.beginPath();
+    ctx.moveTo(r * 0.7, 0); ctx.lineTo(r * 1.25, -26); ctx.lineTo(r * 1.15, 0); ctx.lineTo(r * 1.25, 26); ctx.closePath();
+    ctx.fill();
+
+    // Cuerpo principal de tiburon/submarino.
+    ctx.fillStyle = '#1b4f6b'; ctx.strokeStyle = '#0d2238'; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.ellipse(0, 0, r * 0.95, r * 0.64, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#2a7f9e';
+    ctx.beginPath(); ctx.ellipse(-6, 10, r * 0.7, r * 0.3, 0, 0, Math.PI * 2); ctx.fill();
+
+    // Mandibula con dientes mirando al jugador (izquierda).
+    ctx.fillStyle = '#d6f8ff';
+    for (let i = 0; i < 5; i++) {
+      const y = -20 + i * 10;
+      ctx.beginPath(); ctx.moveTo(-r * 0.78, y - 5); ctx.lineTo(-r * 1.02, y); ctx.lineTo(-r * 0.78, y + 5); ctx.closePath(); ctx.fill();
+    }
+    // Ojo luminoso.
+    ctx.fillStyle = '#ffd34d'; ctx.beginPath(); ctx.arc(-r * 0.32, -16, 9, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#3b1d0a'; ctx.beginPath(); ctx.arc(-r * 0.35, -16, 4, 0, Math.PI * 2); ctx.fill();
+
+    // Domo de medusa sobre el lomo.
+    ctx.fillStyle = 'rgba(255,143,224,0.62)'; ctx.strokeStyle = '#ffd0f4'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(8, -r * 0.45, r * 0.4, Math.PI, 0); ctx.closePath(); ctx.fill(); ctx.stroke();
+    ctx.strokeStyle = '#ff9fe8'; ctx.lineWidth = 3; ctx.lineCap = 'round';
+    for (let i = 0; i < 4; i++) {
+      const hx = -4 + i * 8;
+      ctx.beginPath(); ctx.moveTo(hx, -r * 0.45); ctx.lineTo(hx + Math.sin(t * 4 + i) * 4, -r * 0.45 + 18); ctx.stroke();
+    }
+
+    // Canon de agua delantero.
+    ctx.fillStyle = '#14344f'; ctx.fillRect(-18, r * 0.22, 46, 9);
+    ctx.fillStyle = '#4fd6ff'; ctx.fillRect(-23, r * 0.22, 5, 9);
+
+    // Burbujas alrededor.
+    ctx.fillStyle = 'rgba(159,240,255,0.65)';
+    for (let i = 0; i < 5; i++) {
+      const bx = Math.sin(t * 2 + i * 1.5) * r * 0.95;
+      const by = Math.cos(t * 1.5 + i * 2) * r * 0.5;
+      ctx.beginPath(); ctx.arc(bx, by, 2 + (i % 3), 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  // Animacion de convergencia: los restos marinos son absorbidos por el nucleo.
+  function drawFusionFx(ctx, api) {
+    if (L.stage !== 'merging' || !L.fusionCore) return;
+    const core = L.fusionCore;
+    const t = performance.now() / 1000;
+    const prog = Math.max(0, Math.min(1, 1 - Math.max(0, L.mergeTimer) / FUSION_MERGE_TIME));
+    ctx.save();
+    ctx.translate(core.x, core.y);
+    const radius = 22 + prog * 30;
+    ctx.globalAlpha = 0.25 + prog * 0.35;
+    ctx.fillStyle = '#7fe8ff';
+    ctx.beginPath(); ctx.arc(0, 0, radius + 12, 0, Math.PI * 2); ctx.fill();
+    ctx.globalAlpha = 1;
+    for (let i = 0; i < 12; i++) {
+      const ang = t * 2.2 + (i / 12) * Math.PI * 2;
+      const dist = 50 + (1 - prog) * 260 + (i % 3) * 22;
+      const px = Math.cos(ang) * dist; const py = Math.sin(ang) * dist;
+      ctx.strokeStyle = i % 2 === 0 ? 'rgba(127,232,255,0.5)' : 'rgba(255,143,224,0.5)';
+      ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(px * 0.18, py * 0.18); ctx.stroke();
+      ctx.fillStyle = i % 2 === 0 ? '#7fe8ff' : '#ff8fe0';
+      ctx.beginPath(); ctx.arc(px, py, 4 + (i % 3), 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.fillStyle = '#14344f'; ctx.strokeStyle = '#7fe8ff'; ctx.lineWidth = 4;
+    ctx.beginPath(); ctx.arc(0, 0, radius, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = `rgba(214,248,255,${0.45 + 0.55 * prog})`;
+    ctx.beginPath(); ctx.arc(0, 0, radius * 0.55, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+  }
+
+  // Aviso central de la fase de fusion con el porcentaje de la barra Robot.
+  function drawFusionBanner(ctx, api) {
+    if (L.stage !== 'fusion' && L.stage !== 'merging') return;
+    const p = api.state.player;
+    const charge = p ? (p.robotCharge || 0) : 0;
+    const pct = L.stage === 'merging' ? 100 : Math.min(100, Math.floor((charge / api.CONFIG.ROBOT_CHARGE_MAX) * 100));
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.font = 'bold 22px Arial';
+    ctx.fillStyle = L.stage === 'merging' ? '#7fe8ff' : '#ff9fe8';
+    ctx.fillText(L.stage === 'merging' ? '¡FUSIÓN COMPLETA!' : `FUSIÓN DE ENEMIGOS: ${pct}%`, api.W / 2, 102);
+    if (L.stage === 'fusion' && L.bannerTimer > 0) {
+      ctx.font = '14px Arial'; ctx.fillStyle = '#d6f8ff';
+      ctx.fillText('Destruye enemigos para llenar la fusión y la barra Robot', api.W / 2, 126);
+    }
+    ctx.restore();
+  }
+
   function draw(ctx, api) {
     const p = api.state.player;
 
@@ -1201,12 +1544,16 @@
         ctx.save();
         ctx.globalAlpha = 0.42;
         if (b.phase === 1) drawPenguin(ctx, b, off);
-        else drawSeahorse(ctx, b, off);
+        else if (b.phase === 2) drawSeahorse(ctx, b, off);
+        else drawFusionLeviathan(ctx, b, off);
         ctx.restore();
       }
       if (b.phase === 1) drawPenguin(ctx, b);
-      else drawSeahorse(ctx, b);
+      else if (b.phase === 2) drawSeahorse(ctx, b);
+      else drawFusionLeviathan(ctx, b);
     }
+    drawFusionFx(ctx, api);
+    drawFusionBanner(ctx, api);
   }
 
   registry.register({
@@ -1217,11 +1564,21 @@
     update,
     collisions,
     draw,
+    drawRobot: drawMarineRobot,
     background,
+    // El jefe original solo aparece una vez, al alcanzar el puntaje configurado.
     onScore(api) {
       const state = api.state;
-      if (!state.boss && !state.win && state.score >= api.CONFIG.BOSS_SCORE) spawnBoss(api);
+      if (L.stage === 'enemies' && !state.boss && !state.win && state.score >= api.CONFIG.BOSS_SCORE) {
+        L.stage = 'boss';
+        spawnBoss(api);
+      }
     },
-    nextBossPhase(api) { transformBossToPhase2(api); },
+    nextBossPhase(api) {
+      const b = api.state.boss;
+      if (!b) return;
+      if (b.phase === 1) transformBossToPhase2(api);
+      else if (b.phase === 2) startFusionPhase(api);
+    },
   });
 })();
