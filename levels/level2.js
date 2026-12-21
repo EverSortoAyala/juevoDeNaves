@@ -1214,17 +1214,25 @@
   // El motor ya comprobo al jefe; aqui se aplican a los enemigos del nivel.
   function melee(api, strike) {
     const p = api.state.player;
-    if (!p || p.exploding > 0) return;
+    if (!p || p.exploding > 0) return 0;
     const hits = api.meleeHits;
+    // Cuenta enemigos alcanzados y muestra el numero de daño sobre cada uno.
+    let totalHits = 0;
+    const hitFx = (x, y, dmg, color) => {
+      totalHits++;
+      // El láser pinta sus números con su propio color para distinguirlos.
+      api.spawnDamageText(x, y, dmg, { color: strike.kind === 'laser' ? '#ffb3c2' : color, finisher: strike.finisher });
+    };
 
     // Fase 2: Corriente Abisal (medusas destructibles y morenas rivales).
     if (L.zone === 2) {
       const R = L.race;
-      if (!R || !R.active || R.finishing) return;
+      if (!R || !R.active || R.finishing) return 0;
       for (let i = R.hazards.length - 1; i >= 0; i--) {
         const h = R.hazards[i];
         if (!h.destructible || !hits(strike, h.x, h.y, h.r || 18)) continue;
         h.hp -= strike.dmg;
+        hitFx(h.x, h.y, strike.dmg, abyssHazardColor(h));
         api.spawnParticleBurst(h.x, h.y, abyssHazardColor(h), 8);
         if (h.hp <= 0) {
           api.spawnParticleBurst(h.x, h.y, abyssHazardColor(h), 16);
@@ -1236,6 +1244,7 @@
         const r = R.racers[i];
         if (!hits(strike, r.x, r.y, r.r || 22)) continue;
         r.hp -= strike.dmg;
+        hitFx(r.x, r.y, strike.dmg, '#9ff0d0');
         api.spawnParticleBurst(r.x, r.y, '#9ff0d0', 8);
         if (r.hp <= 0) {
           api.spawnParticleBurst(r.x, r.y, '#7fffe0', 18);
@@ -1243,7 +1252,7 @@
           R.racers.splice(i, 1);
         }
       }
-      return;
+      return totalHits;
     }
 
     // Animales marinos (incluido el submarino): reutiliza killMob (puntaje, drops).
@@ -1251,6 +1260,7 @@
       const m = L.mobs[i];
       if (!hits(strike, m.x, m.y, m.r)) continue;
       m.hp -= strike.dmg;
+      hitFx(m.x, m.y, strike.dmg, m.hitColor || '#bfe9ff');
       api.spawnParticleBurst(m.x, m.y, m.hitColor || '#bfe9ff', 8);
       if (m.hp <= 0) killMob(api, m, i, true);
     }
@@ -1258,6 +1268,7 @@
     for (let i = L.missiles.length - 1; i >= 0; i--) {
       const mi = L.missiles[i];
       if (!hits(strike, mi.x, mi.y, mi.r || 6)) continue;
+      totalHits++;
       api.spawnParticleBurst(mi.x, mi.y, '#ffb36b', 12);
       L.missiles.splice(i, 1);
     }
@@ -1265,9 +1276,11 @@
     for (let i = L.tentacles.length - 1; i >= 0; i--) {
       const t = L.tentacles[i];
       if (!hits(strike, t.x, t.y, t.r || 9)) continue;
+      totalHits++;
       api.spawnParticleBurst(t.x, t.y, '#c88bff', 10);
       L.tentacles.splice(i, 1);
     }
+    return totalHits;
   }
 
   // --- Dibujo ---

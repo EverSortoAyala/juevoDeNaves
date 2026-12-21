@@ -20,8 +20,9 @@ Juego de naves en HTML5, sin frameworks (sin React, Node, Bun).
 - Movimiento direccional alternativo: `W`/`A`/`S`/`D`. Al tocar un borde, la nave reaparece en el borde opuesto.
   - En las carreras de la Fase 2 de cada nivel no hay envolvimiento: la nave se mueve en las 4 direcciones dentro de la pista, mira hacia la meta y el disparo automático sigue activo.
 - Giro: `Espacio` (reasignable) gira 15° por toque; si se mantiene apretada, repite el giro paso a paso. `←`/`→` giran de forma continua como alternativa.
-- Disparo automático: la nave dispara sola mientras esté en partida. `E`: cambiar habilidad. `F`: activar habilidad.
-- `Clic derecho` (acción "Habilidad (rápido/mantenido)"): clic rápido cambia de habilidad; mantener activa la seleccionada.
+- Disparo automático: la nave dispara sola mientras esté en partida. `E`: siguiente habilidad. `F`: activar habilidad. `1`-`7`: elegir casillero directo.
+- `Clic izquierdo rápido` (en partida): avanza al siguiente casillero de habilidad (mantenerlo no hace nada extra; el clic también fija el mouse con Pointer Lock). Si el clic izquierdo se asigna a otra acción en Configuración, esa asignación tiene prioridad.
+- `Clic derecho` (acción "Habilidad (atrás / mantener activa)"): clic rápido retrocede al casillero anterior; mantenerlo activa la habilidad seleccionada.
 - Robot humanoide (rango 3): `J` puñetazo, `K` patada, `Shift izquierdo` saltar, `C` agacharse (mantener). Todas son reasignables.
 - `R`: volver al menú. Navegación del menú: `↑`/`↓`, `Enter` confirmar, `Esc` atrás.
 - Todas las acciones se pueden reasignar a una tecla o a un botón del mouse (izquierdo, medio, derecho, atrás y adelante) desde **Configuración**.
@@ -69,10 +70,14 @@ Juego de naves en HTML5, sin frameworks (sin React, Node, Bun).
   - **Rango 1 - Escudo** (200 puntos y 800 de barra): aro de escudo cian; la barra absorbe el daño recibido.
   - **Rango 2 - Cañón** (400 puntos y 1600 de barra): la nave dispara doble automáticamente (dos proyectiles); combinado con el poder `Disparos` dispara tres.
   - **Rango 3 - Robot humanoide** (barra llena a 8000): la nave se convierte en un robot humanoide animado (espacial en el Nivel 1, marino en el Nivel 2) y conserva el disparo automático doble. El robot puede:
-    - **Puñetazo** (`J`, reasignable): golpe en arco corto (alcance 58 px, 35 de daño, recarga 0,32 s).
-    - **Patada** (`K`, reasignable): golpe más largo y ancho (alcance 76 px, 60 de daño, recarga 0,6 s).
+    - **Puñetazo** (`J`, reasignable): golpe rápido en arco corto (alcance 56 px, 30 de daño, recarga 0,26 s).
+    - **Patada** (`K`, reasignable): golpe más lento, largo y ancho (alcance 74 px, 54 de daño, recarga 0,58 s, mayor empuje).
+    - **Combos**: encadenar puñetazos y patadas dentro de 1 s sube el contador visible `COMBO x2`/`x3` sobre el robot (el segundo golpe encadenado hace +15 % de daño). El tercer golpe encadenado es un **remate** que cierra la cadena y deja 0,45 s de recuperación: si se lanza con puñetazo es el **Gancho** (alcance 64 px, arco de 115°, 62 de daño) y si se lanza con patada es la **Patada giratoria** (alcance 86 px, arco de 172°, 90 de daño y gran empuje).
+    - **Barrida** (agachado + puñetazo): golpe bajo de arco amplio (alcance 66 px, arco de 137°, 40 de daño, recarga 0,42 s); no forma parte de la cadena de combo.
     - **Saltar** (`Shift izquierdo`, reasignable): salto de 0,55 s (recarga 0,9 s); mientras está en el aire no recibe daño y no parpadea.
-    - **Agacharse** (mantener `C`, reasignable): reduce el radio de colisión de 18 a 11 y la velocidad al 45 %.
+    - **Agacharse** (mantener `C`, reasignable): reduce el radio de colisión de 18 a 11, la velocidad al 45 % y el daño recibido un 40 % (tanto a la barra como a la vida).
+    - **Sensación de impacto**: al conectar un golpe hay una breve pausa de impacto (hit-stop), sacudida de cámara, estela de barrido, onda expansiva, chispas direccionales y números de daño flotantes; los remates muestran su nombre sobre el robot.
+    - **Equilibrio contra jefes**: el cuerpo a cuerpo inflige un 20 % menos de daño a los jefes (×0,8). El poder `Robot` sigue sumando su +10 % a los golpes del humanoide.
 - **La barra es defensa:** en los rangos 1 a 3, cada golpe recibido descuenta de la barra `daño × 10` en lugar de la vida. El poder `Escudo` sigue bloqueando el golpe por completo. Si un golpe deja la barra en 0, no quita vida: se pierde el rango (vuelve la nave base, con animación de rotura) y la barra queda vacía; hay que volver a llenarla y cumplir los umbrales de puntaje para recuperar los rangos. El rango y la barra se conservan al reaparecer y se reinician al empezar una partida o cambiar de nivel.
 - El HUD muestra `Rango: <nombre> <carga>/8000`, las marcas de 800 y 1600, el aviso `Rango: transformando a ...` y `¡Rango perdido!`; con el robot activo aparece una pista con sus teclas.
 
@@ -84,18 +89,19 @@ Juego de naves en HTML5, sin frameworks (sin React, Node, Bun).
 
 ## Poderes (caen en bolitas, se activan al tocar)
 - Definidos en `powers.js` (archivo separado).
-- Cada poder tiene forma, color y palpitación propias: cruz verde (salud), escudo cian (escudo), doble proyectil ámbar (disparos), rayo magenta (velocidad), tres naves violetas (Nave ×3), tres carriles verde menta (Ruta Segura) y robot cian/blanco (Robot). El mismo icono se muestra en los slots de habilidad.
-- Probabilidad al soltar un poder: salud 8%, escudo 20%, disparos 14%, velocidad 14%, nave ×3 14%, ruta segura 22%, robot 8%.
+- **Slots de habilidad**: hay 7 casilleros fijos, uno por tipo de poder (Salud, Escudo, Disparos, Velocidad, Nave ×3, Láser y Robot), siempre visibles en la parte inferior del HUD (los vacíos muestran su icono atenuado). Cada casillero guarda hasta 3 copias del mismo poder; los poderes se activan de una en una. Las teclas `1`-`7` (fila superior o teclado numérico) eligen directamente el casillero (1 = Salud … 7 = Robot), `E` avanza al siguiente casillero y `F` (o mantener el gesto de habilidad) activa el seleccionado. Con el mouse en partida: un **clic izquierdo rápido** avanza al siguiente casillero y un **clic derecho rápido** retrocede al anterior (ambos circulares); mantener apretado el clic derecho (umbral de 400 ms) activa el poder seleccionado sin cambiar de casillero. Si se asigna el clic izquierdo a otra acción en Configuración, esa asignación tiene prioridad.
+- Cada poder tiene forma, color y palpitación propias: cruz verde (salud), escudo cian (escudo), doble proyectil ámbar (disparos), rayo magenta (velocidad), tres naves violetas (Nave ×3), haz láser rojo (Láser) y robot cian/blanco (Robot). El mismo icono se muestra en los slots de habilidad.
+- Probabilidad al soltar un poder: salud 8%, escudo 20%, disparos 14%, velocidad 14%, nave ×3 14%, láser 22%, robot 8%.
 - `Salud`: recupera HP.
 - `Escudo`: invulnerabilidad temporal.
 - `Disparos`: disparo doble temporal.
-- `Velocidad`: aumenta la velocidad temporal.
+- `Velocidad`: poder temporal (8 s) que duplica la cadencia de disparo (×2). No cambia la velocidad de movimiento y se aplica igual con la nave, los rangos 1-3 y el poder Robot; no se acumula.
 - `Nave ×3`: poder temporal (8 s); aparecen dos naves escolta que siguen el apuntado y disparan junto a la nave principal. Solo la nave principal recibe daño. Se combina con `Disparos` (cada nave dispara doble).
-- `Ruta Segura`: poder temporal (8 s); dibuja en rojo punteado la trayectoria futura (~1.6 s) de cada bala enemiga y resalta en verde los carriles verticales por donde no pasan disparos cerca de la altura de la nave. El carril seguro más cercano se marca más fuerte, con una guía y una flecha hacia dónde moverse.
+- `Láser`: poder temporal (2 s); dispara un haz recto continuo desde la nave hasta el borde de la pantalla que atraviesa a todos los enemigos que toca, con daño por tick (~0,18 s, 20 por tick) y un 20 % menos contra los jefes (×0,8).
 - `Robot`: poder temporal (30 s) que transforma la nave en el robot del nivel con la animación de ensamblaje (ver **Poder Robot**).
 
 ## Indicador de habilidades (marco del juego)
-- El tiempo restante de `Escudo`, `Disparos`, `Velocidad`, `Nave ×3`, `Ruta Segura` y `Robot` se muestra en el marco del canvas, sin textos dentro del área de juego.
+- El tiempo restante de `Escudo`, `Disparos`, `Velocidad`, `Nave ×3`, `Láser` y `Robot` se muestra en el marco del canvas, sin textos dentro del área de juego.
 - Al activarse una habilidad, la punta inferior izquierda se enciende como una mecha y avanza por abajo, derecha y arriba hasta la esquina superior izquierda.
 - El color cambia con el tiempo restante: verde (>60%), amarillo (30%-60%) y rojo (<30%).
 - Si hay varias habilidades temporales activas, el marco muestra la que acaba primero. `Salud` es instantánea y no usa el marco.

@@ -851,17 +851,25 @@
   // El motor ya comprobo al jefe; aqui se aplican a los enemigos del nivel.
   function melee(api, strike) {
     const p = api.state.player;
-    if (!p || p.exploding > 0) return;
+    if (!p || p.exploding > 0) return 0;
     const hits = api.meleeHits;
+    // Cuenta enemigos alcanzados y muestra el numero de daño sobre cada uno.
+    let totalHits = 0;
+    const hitFx = (x, y, dmg, color) => {
+      totalHits++;
+      // El láser pinta sus números con su propio color para distinguirlos.
+      api.spawnDamageText(x, y, dmg, { color: strike.kind === 'laser' ? '#ffb3c2' : color, finisher: strike.finisher });
+    };
 
     // Fase 2: carrera (minas destructibles y naves rivales).
     if (L.zone === 2) {
       const R = L.race;
-      if (!R || !R.active || R.finishing) return;
+      if (!R || !R.active || R.finishing) return 0;
       for (let i = R.hazards.length - 1; i >= 0; i--) {
         const h = R.hazards[i];
         if (!h.destructible || !hits(strike, h.x, h.y, h.r || 18)) continue;
         h.hp -= strike.dmg;
+        hitFx(h.x, h.y, strike.dmg, '#ffd0d0');
         api.spawnParticleBurst(h.x, h.y, '#ffd0d0', 8);
         if (h.hp <= 0) {
           api.spawnParticleBurst(h.x, h.y, '#ff8fb3', 16);
@@ -873,6 +881,7 @@
         const r = R.racers[i];
         if (!hits(strike, r.x, r.y, r.r || 20)) continue;
         r.hp -= strike.dmg;
+        hitFx(r.x, r.y, strike.dmg, '#ffb36b');
         r.x += Math.cos(strike.angle) * strike.knockback * 0.3; // empuje
         api.spawnParticleBurst(r.x, r.y, '#ffb36b', 8);
         if (r.hp <= 0) {
@@ -881,7 +890,7 @@
           R.racers.splice(i, 1);
         }
       }
-      return;
+      return totalHits;
     }
 
     // Asteroides.
@@ -889,6 +898,7 @@
       const a = L.asteroids[i];
       if (!hits(strike, a.x, a.y, a.r)) continue;
       a.hp -= strike.dmg;
+      hitFx(a.x, a.y, strike.dmg, '#ffcc88');
       api.spawnParticleBurst(a.x, a.y, '#ffcc88', 6);
       if (a.hp <= 0) destroyAsteroid(api, a, i);
     }
@@ -897,10 +907,11 @@
       const s = L.satellites[i];
       if (!hits(strike, s.x, s.y, s.r)) continue;
       s.hp -= strike.dmg;
+      hitFx(s.x, s.y, strike.dmg, '#9ad0ff');
       api.spawnParticleBurst(s.x, s.y, '#9ad0ff', 6);
       if (s.hp <= 0) { api.spawnParticleBurst(s.x, s.y, '#9ad0ff', 12); api.maybeDrop(s.x, s.y); L.satellites.splice(i, 1); }
     }
-    // Gusanos: el golpe puede danar varios segmentos a la vez.
+    // Gusanos: el golpe puede dañar varios segmentos a la vez.
     for (let i = L.worms.length - 1; i >= 0; i--) {
       const g = L.worms[i];
       const pos = getWormSegmentPositions(g);
@@ -910,6 +921,7 @@
         const sp = pos[k];
         if (!hits(strike, sp.x, sp.y, sp.r)) continue;
         seg.hp -= strike.dmg; any = true;
+        hitFx(sp.x, sp.y, strike.dmg, g.color);
         api.spawnParticleBurst(sp.x, sp.y, g.color, 8);
         if (seg.hp <= 0) { seg.alive = false; api.spawnParticleBurst(sp.x, sp.y, g.color, 10); }
       }
@@ -920,10 +932,12 @@
       const e = L.enemies[i];
       if (!hits(strike, e.x, e.y, e.r)) continue;
       e.hp -= strike.dmg;
+      hitFx(e.x, e.y, strike.dmg, '#ffb36b');
       e.x += Math.cos(strike.angle) * strike.knockback * 0.3;
       api.spawnParticleBurst(e.x, e.y, '#ffb36b', 8);
       if (e.hp <= 0) { api.spawnParticleBurst(e.x, e.y, '#ffb36b', 16); api.addScore(e.score); api.maybeDrop(e.x, e.y); L.enemies.splice(i, 1); }
     }
+    return totalHits;
   }
 
   // --- Dibujo ---

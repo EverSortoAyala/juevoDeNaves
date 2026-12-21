@@ -3,22 +3,24 @@
   - Poderes que caen en bolitas y se activan al tocarlos.
   - Cada poder tiene una forma, color y palpitacion propias.
   - Probabilidades al soltar: salud 8%, escudo 20%, disparos 14%, velocidad 14%, nave x3 14%,
-    ruta segura 22%, robot 8%.
-  - Escudo, disparos, velocidad, nave x3, ruta segura y robot son temporales; su tiempo se muestra en el marco del juego.
+    laser 22%, robot 8%.
+  - Escudo, disparos, velocidad, nave x3, laser y robot son temporales; su tiempo se muestra en el marco del juego.
+  - El orden de TYPES define los 7 casilleros fijos de habilidad del HUD.
 */
 (() => {
   'use strict';
 
   const PULSE_SPEED = 5.2;
 
-  // Formas: cross (cruz), shield (escudo), double (doble disparo), bolt (rayo), trio (tres naves), lanes (carriles), robot (robot).
+  // Formas: cross (cruz), shield (escudo), double (doble disparo), bolt (rayo), trio (tres naves), beam (haz laser), robot (robot).
+  // El orden de esta lista es el orden de los 7 casilleros fijos del HUD.
   const TYPES = [
     { type: 'salud',       chance: 8,  color: '#35f28f', glow: '#b5ffd6', shape: 'cross',  label: '+',  name: 'Salud' },
     { type: 'escudo',      chance: 20, color: '#35c8ff', glow: '#b8ecff', shape: 'shield', label: 'E',  name: 'Escudo' },
     { type: 'disparos',    chance: 14, color: '#ffc233', glow: '#ffe9a6', shape: 'double', label: 'D',  name: 'Disparos' },
     { type: 'velocidad',   chance: 14, color: '#ff5fc8', glow: '#ffb9e8', shape: 'bolt',   label: 'V',  name: 'Velocidad' },
     { type: 'multiplicar', chance: 14, color: '#a970ff', glow: '#e0ccff', shape: 'trio',   label: '×3', name: 'Nave ×3' },
-    { type: 'ruta',        chance: 22, color: '#4dffb8', glow: '#d6ffee', shape: 'lanes',  label: 'R',  name: 'Ruta Segura' },
+    { type: 'laser',       chance: 22, color: '#ff4d6d', glow: '#ffd6e0', shape: 'beam',   label: 'LZ', name: 'Láser' },
     { type: 'robot',       chance: 8,  color: '#9fe8ff', glow: '#ffffff', shape: 'robot',  label: 'RB', name: 'Robot' },
   ];
   const TYPE_BY_ID = {};
@@ -30,7 +32,7 @@
     { key: 'shots', type: 'disparos', duration: 8 },
     { key: 'speed', type: 'velocidad', duration: 8 },
     { key: 'tripleShips', type: 'multiplicar', duration: 8 },
-    { key: 'route', type: 'ruta', duration: 8 },
+    { key: 'laser', type: 'laser', duration: 2 },
     { key: 'robot', type: 'robot', duration: 30 },
   ];
 
@@ -41,7 +43,7 @@
       speed: 0,
       shots: 0,
       tripleShips: 0,
-      route: 0,
+      laser: 0,
       robot: 0,
     },
     dropChance: 0.35, // probabilidad de que aparezca un poder al eliminar enemigo
@@ -53,7 +55,7 @@
     state.effects.speed = 0;
     state.effects.shots = 0;
     state.effects.tripleShips = 0;
-    state.effects.route = 0;
+    state.effects.laser = 0;
     state.effects.robot = 0;
   }
 
@@ -205,14 +207,17 @@
       addShip(0, -0.48 * r, 0.5 * r);
       addShip(-0.48 * r, 0.48 * r, 0.5 * r);
       addShip(0.48 * r, 0.48 * r, 0.5 * r);
-    } else if (shape === 'lanes') {
-      // Carriles seguros: tres franjas verticales (la central mas fina).
-      const addLane = (cx, w) => {
-        ctx.rect(cx - w / 2, -0.95 * r, w, 1.9 * r);
-      };
-      addLane(-0.58 * r, 0.34 * r);
-      addLane(0, 0.2 * r);
-      addLane(0.58 * r, 0.34 * r);
+    } else if (shape === 'beam') {
+      // Haz laser: barra diagonal con punta de flecha.
+      ctx.moveTo(-0.47 * r, 0.73 * r);
+      ctx.lineTo(0.63 * r, -0.37 * r);
+      ctx.lineTo(0.37 * r, -0.63 * r);
+      ctx.lineTo(-0.73 * r, 0.47 * r);
+      ctx.closePath();
+      ctx.moveTo(0.63 * r, -0.37 * r);
+      ctx.lineTo(0.95 * r, -0.95 * r);
+      ctx.lineTo(0.37 * r, -0.63 * r);
+      ctx.closePath();
     } else if (shape === 'robot') {
       // Robot: cabeza, antena, torso, brazos y piernas.
       ctx.rect(-0.4 * r, -1.36 * r, 0.8 * r, 0.68 * r);
@@ -252,8 +257,10 @@
     ctx.restore();
 
     // Forma: escala y aclara el color con cada latido.
+    // `strength` tambien atenua el icono (los casilleros vacios del HUD se ven apagados).
     ctx.save();
     ctx.translate(x, y);
+    ctx.globalAlpha = Math.max(0.2, Math.min(1, 0.2 + 0.8 * power));
     ctx.scale(1 + pulse * 0.09, 1 + pulse * 0.09);
     ctx.shadowColor = def.color;
     ctx.shadowBlur = r * (0.35 + 0.75 * pulse) * power;
@@ -277,7 +284,8 @@
   function getModifiers() {
     return {
       shieldActive: state.effects.shield > 0,
-      speedMul: state.effects.speed > 0 ? 1.4 : 1,
+      // Poder Velocidad: duplica la cadencia de disparo (no cambia el movimiento).
+      fireRateMul: state.effects.speed > 0 ? 2 : 1,
       doubleShot: state.effects.shots > 0,
       tripleShips: state.effects.tripleShips > 0,
       robotActive: state.effects.robot > 0,
@@ -305,5 +313,10 @@
     return best;
   }
 
-  window.GamePowers = { reset, maybeDrop, update, draw, drawIcon, getModifiers, getFuse, activate: applyEffect };
+  // Orden fijo de los 7 casilleros de habilidad (uno por tipo de poder).
+  function getTypes() {
+    return TYPES.map((t) => ({ type: t.type, name: t.name, color: t.color, label: t.label }));
+  }
+
+  window.GamePowers = { reset, maybeDrop, update, draw, drawIcon, getModifiers, getFuse, getTypes, activate: applyEffect };
 })();

@@ -36,19 +36,53 @@
     ROBOT_TRANSFORM_TIME: 1.2,
     ROBOT_DAMAGE_MUL: 1.10,           // +10% de dano
     ROBOT_SPEED_MUL: 0.96,            // -4% de velocidad de movimiento
-    // Robot humanoide (rango 3): golpes, salto y agacharse.
-    PUNCH_RANGE: 58,
+    // Robot humanoide (rango 3): golpes, combos, salto y agacharse.
+    // Puñetazo basico: rapido, corto y de baja recarga.
+    PUNCH_RANGE: 56,
     PUNCH_ARC: 1.5,                   // rad (~86 grados)
-    PUNCH_DMG: 35,
-    PUNCH_CD: 0.32,
-    PUNCH_ANIM: 0.22,
-    PUNCH_KNOCKBACK: 10,
-    KICK_RANGE: 76,
-    KICK_ARC: 1.9,                    // rad (~109 grados)
-    KICK_DMG: 60,
-    KICK_CD: 0.6,
-    KICK_ANIM: 0.34,
-    KICK_KNOCKBACK: 22,
+    PUNCH_DMG: 30,
+    PUNCH_CD: 0.26,
+    PUNCH_ANIM: 0.20,
+    PUNCH_KNOCKBACK: 12,
+    // Patada: mas lenta, con mayor alcance, arco y empuje.
+    KICK_RANGE: 74,
+    KICK_ARC: 1.85,                   // rad (~106 grados)
+    KICK_DMG: 54,
+    KICK_CD: 0.58,
+    KICK_ANIM: 0.32,
+    KICK_KNOCKBACK: 26,
+    // Barrida (agachado + puñetazo): golpe bajo de arco amplio.
+    SWEEP_RANGE: 66,
+    SWEEP_ARC: 2.4,                   // rad (~137 grados)
+    SWEEP_DMG: 40,
+    SWEEP_CD: 0.42,
+    SWEEP_ANIM: 0.28,
+    SWEEP_KNOCKBACK: 18,
+    // Combos: encadenar golpes dentro de la ventana sube el contador (1..3).
+    COMBO_WINDOW: 1.0,                // s para encadenar el siguiente golpe
+    COMBO_STEP2_DMG_MUL: 1.15,        // +15% en el segundo golpe encadenado
+    // Remate con puñetazo: gancho ascendente.
+    UPPERCUT_RANGE: 64,
+    UPPERCUT_ARC: 2.0,
+    UPPERCUT_DMG: 62,
+    UPPERCUT_ANIM: 0.30,
+    UPPERCUT_KNOCKBACK: 34,
+    // Remate con patada: patada giratoria (barre casi alrededor).
+    SPINKICK_RANGE: 86,
+    SPINKICK_ARC: 3.0,                // rad (~172 grados)
+    SPINKICK_DMG: 90,
+    SPINKICK_ANIM: 0.42,
+    SPINKICK_KNOCKBACK: 48,
+    FINISHER_CD: 0.45,                // recuperacion tras un remate
+    // El cuerpo a cuerpo pega menos a los jefes para no facilitar sus batallas.
+    MELEE_BOSS_DMG_MUL: 0.8,
+    // Agachado: reduce el daño recibido ademas del hitbox y la velocidad.
+    ROBOT_CROUCH_DMG_MUL: 0.6,
+    // Respuesta de impacto: hit-stop (micro pausa) y sacudida de camara.
+    HITSTOP_HIT: 0.035,
+    HITSTOP_FINISHER: 0.07,
+    SHAKE_HIT: 2.5,
+    SHAKE_FINISHER: 6.5,
     JUMP_TIME: 0.55,
     JUMP_CD: 0.9,
     JUMP_HEIGHT: 26,
@@ -61,7 +95,7 @@
     ROTATE_HOLD_REPEAT_MS: 90,        // intervalo entre pasos al mantener
   };
   CONFIG.BOSS_MAX_HP = CONFIG.PLAYER_MAX_HP * 4; // 2000
-  const RIGHT_HOLD_MS = 250; // clic derecho rápido cambia; mantener activa
+  const RIGHT_HOLD_MS = 400; // gesto: clic rápido retrocede; mantener activa
   const MAX_ABILITY_STACK = 3; // copias máximas del mismo poder por casillero
   // Habilidades que los jefes (de cualquier nivel) usan igual que el jugador.
   const BOSS_ABILITIES = [
@@ -77,10 +111,11 @@
   const BOSS_ABILITY_DURATION = 4.5;
   const BOSS_ABILITY_SPEED_MUL = 1.5;
   const BOSS_CLONE_OFFSET = 70;
-  // Poder "Ruta Segura": carriles verticales y trayectorias futuras de balas.
-  const ROUTE_LANES = 12;
-  const ROUTE_LOOKAHEAD = 1.6; // segundos que se proyectan los disparos
-  const ROUTE_BAND_HALF = 100; // franja alrededor del jugador que define el peligro
+  // Poder "Láser": haz recto continuo que atraviesa enemigos.
+  const LASER_TICK_INTERVAL = 0.18; // segundos entre ticks de daño
+  const LASER_TICK_DMG = CONFIG.PLAYER_BULLET_DMG; // 20 por tick
+  const LASER_BOSS_DMG_MUL = 0.8;   // el jefe recibe un 20 % menos
+  const LASER_ARC = 0.04;           // apertura del haz (rad): ~2,3°
 
   const SETTINGS_STORAGE_KEY = 'juegoNaves.config.v1';
   // Cada acción se guarda con el código de tecla (KeyboardEvent.code) o con un
@@ -116,7 +151,7 @@
     rotateStep: 'Girar 15°',
     changeAbility: 'Cambiar habilidad',
     activateAbility: 'Activar habilidad',
-    abilityGesture: 'Habilidad (rápido/mantenido)',
+    abilityGesture: 'Habilidad (atrás / mantener activa)',
     punch: 'Puñetazo (robot)',
     kick: 'Patada (robot)',
     jump: 'Saltar (robot)',
@@ -185,6 +220,12 @@
     .sort((a, b) => a.id - b.id);
   function getLevelDef(id) { return LEVEL_DEFS.find((def) => def.id === id) || null; }
 
+  // Slots fijos de habilidad: uno por tipo de poder, en el orden de powers.js.
+  // Cada casillero guarda hasta MAX_ABILITY_STACK copias del mismo poder.
+  const ABILITY_SLOTS = (window.GamePowers && typeof window.GamePowers.getTypes === 'function')
+    ? window.GamePowers.getTypes().map((t) => ({ type: t.type, name: t.name, color: t.color, label: t.label }))
+    : [];
+
   const state = {
     screen: 'menu', // menu | levelSelect | settings | playing
     menuIndex: 0,
@@ -209,12 +250,19 @@
     // Posición y arrastre del menú
     menuDragging: false,
     menuDragStart: { x: 0, y: 0 },
-    // Gesto de habilidad: clic rápido cambia, mantener activa.
+    // Gesto de habilidad: clic rápido retrocede; mantener activa.
     gesture: { down: false, downAt: 0, activated: false },
+    // Clic izquierdo rápido: avanza al siguiente casillero.
+    advanceGesture: { down: false, downAt: 0 },
     player: null,
     bullets: [],
     enemyBullets: [],
     particles: [],
+    // Efectos de combate cuerpo a cuerpo (rango 3).
+    shake: 0, shakeTime: 0, // sacudida de camara al conectar golpes
+    hitStop: 0,             // micro pausa de impacto (segundos)
+    meleeFx: [],            // ondas expansivas de los golpes conectados
+    floatTexts: [],         // numeros de daño y avisos flotantes
     boss: null,
     score: 0,
     lives: CONFIG.PLAYER_LIVES,
@@ -223,6 +271,7 @@
     lastTime: 0,
     levelSpeedBonus: 0,
     currentLevel: 1,
+    laserTick: 0, // temporizador del daño por tick del poder Láser
   };
 
   const rand = (min, max) => Math.random() * (max - min) + min;
@@ -418,7 +467,7 @@
       blink: 0,
       exploding: 0,
       angle: 0,
-      abilities: [null, null, null],
+      abilities: ABILITY_SLOTS.map(() => null),
       selectedAbility: 0,
       // Ralentizacion temporal (tentaculo del pulpo en el nivel 2).
       slowTimer: 0,
@@ -434,15 +483,19 @@
       // Poder Robot temporal (lo marca GamePowers; aqui solo su animacion).
       robotPowerWasActive: false,
       robotPowerTransformTimer: 0,
-      // Robot humanoide: acciones y estado corporal.
+      // Robot humanoide: acciones, combos y estado corporal.
       baseR: 18,                    // radio normal (agachado se reduce p.r)
       punchCd: 0,
       kickCd: 0,
       jumpCd: 0,
       jumpTimer: 0,
       crouching: false,
+      crouchBlend: 0,               // 0..1 transicion visual de agacharse
       attackTimer: 0,
       attackKind: null,
+      attackFinisher: false,        // el golpe en curso es un remate
+      comboStep: 0,                 // 0 sin cadena; 1..3 golpes encadenados
+      comboTimer: 0,                // ventana restante para encadenar
       walkPhase: 0,
       moving: false,
       robotPrev: { punch: false, kick: false, jump: false },
@@ -454,6 +507,9 @@
     state.bullets = [];
     state.enemyBullets = [];
     state.particles = [];
+    state.shake = 0; state.shakeTime = 0; state.hitStop = 0;
+    state.meleeFx = [];
+    state.floatTexts = [];
     state.boss = null;
     state.score = 0;
     state.lives = CONFIG.PLAYER_LIVES;
@@ -461,6 +517,7 @@
     state.win = false;
     state.lastTime = 0;
     state.levelSpeedBonus = 0;
+    state.laserTick = 0;
     // Cada nivel inicializa su propio estado (enemigos, jefe, temporizadores).
     state.currentLevelDef = getLevelDef(state.currentLevel);
     if (state.currentLevelDef && state.currentLevelDef.reset) state.currentLevelDef.reset(api);
@@ -549,6 +606,12 @@
 
     if (e.repeat) return;
     const action = actionForToken(code) || (code === 'Backspace' ? 'menuBack' : null);
+    // En partida, las teclas 1-7 eligen el casillero directamente (si no tienen
+    // otra asignación en Configuración). E / clic siguen recorriendo.
+    if (!action && state.screen === 'playing') {
+      const slotIndex = abilitySlotFromCode(code);
+      if (slotIndex >= 0) { selectAbilityByIndex(slotIndex); return; }
+    }
     if (action) handleActionPress(action);
   });
 
@@ -671,6 +734,8 @@
     state.held.add(token);
     const action = actionForToken(token);
     if (action) handleActionPress(action);
+    // Clic izquierdo sin asignación en partida: avanza al siguiente casillero.
+    else if (state.screen === 'playing' && e.button === 0) startAdvanceGesture();
   });
 
   window.addEventListener('mouseup', (e) => {
@@ -706,6 +771,7 @@
     const token = `Mouse${e.button}`;
     state.held.delete(token);
     if (state.gesture.down && bindingFor('abilityGesture') === token) endAbilityGesture();
+    if (state.advanceGesture.down && e.button === 0) endAdvanceGesture();
   });
 
   window.addEventListener('blur', () => {
@@ -719,15 +785,33 @@
     state.gesture.down = false;
     state.gesture.downAt = 0;
     state.gesture.activated = false;
+    state.advanceGesture.down = false;
+    state.advanceGesture.downAt = 0;
   }
 
-  function cycleAbility() {
+  // Recorre los casilleros: step 1 avanza, -1 retrocede (circular).
+  function cycleAbility(step = 1) {
     const p = state.player;
-    if (!p) return;
-    p.selectedAbility = (p.selectedAbility + 1) % p.abilities.length;
+    if (!p || !p.abilities.length) return;
+    const len = p.abilities.length;
+    p.selectedAbility = (((p.selectedAbility + step) % len) + len) % len;
   }
 
-  // Gesto dual: mantener el botón activa la habilidad; un clic rápido cambia.
+  // Elige un casillero de habilidad por índice (0-6).
+  function selectAbilityByIndex(index) {
+    const p = state.player;
+    if (!p || !p.abilities.length) return;
+    if (index < 0 || index >= p.abilities.length) return;
+    p.selectedAbility = index;
+  }
+
+  // Teclas numéricas 1-7 (fila superior o teclado numérico) -> índice de casillero.
+  function abilitySlotFromCode(code) {
+    const match = /^(?:Digit|Numpad)([1-7])$/.exec(code || '');
+    return match ? Number(match[1]) - 1 : -1;
+  }
+
+  // Gesto dual: mantener el botón activa la habilidad; un clic rápido retrocede.
   function startAbilityGesture() {
     const p = state.player;
     if (state.screen !== 'playing' || !p || state.gameOver || state.win || p.exploding > 0) return;
@@ -745,7 +829,28 @@
     if (state.screen !== 'playing') return;
     const p = state.player;
     if (!p || state.gameOver || state.win || p.exploding > 0) return;
-    cycleAbility();
+    cycleAbility(-1);
+  }
+
+  // Clic izquierdo rápido: avanza al siguiente casillero (si se mantiene, no hace nada).
+  function startAdvanceGesture() {
+    const p = state.player;
+    if (state.screen !== 'playing' || !p || state.gameOver || state.win || p.exploding > 0) return;
+    state.advanceGesture.down = true;
+    state.advanceGesture.downAt = performance.now();
+  }
+
+  function endAdvanceGesture() {
+    const g = state.advanceGesture;
+    if (!g.down) return;
+    const heldMs = performance.now() - g.downAt;
+    g.down = false;
+    g.downAt = 0;
+    if (heldMs >= RIGHT_HOLD_MS) return;
+    if (state.screen !== 'playing') return;
+    const p = state.player;
+    if (!p || state.gameOver || state.win || p.exploding > 0) return;
+    cycleAbility(1);
   }
 
   // Mantener el botón activa al superar el umbral, sin esperar a soltar.
@@ -815,22 +920,20 @@
   }
 
   // --- Habilidades (slots) ---
+  // Hay 7 casilleros fijos, uno por tipo de poder (ver ABILITY_SLOTS).
   // Cada casillero guarda hasta 3 copias del mismo poder; se activan una por una.
   function addAbilityToSlot(ability) {
     const p = state.player;
-    if (!p) return;
-    // Si ya existe el mismo tipo, apila en un casillero que no esté lleno.
-    const stackIdx = p.abilities.findIndex((s) => s && s.type === ability.type && (s.count || 1) < MAX_ABILITY_STACK);
-    if (stackIdx !== -1) {
-      const slot = p.abilities[stackIdx];
-      slot.count = (slot.count || 1) + 1;
+    if (!p || !ability) return;
+    const idx = ABILITY_SLOTS.findIndex((slot) => slot.type === ability.type);
+    if (idx === -1) return;
+    const slot = p.abilities[idx];
+    if (!slot) {
+      p.abilities[idx] = { ...ability, count: 1 };
       return;
     }
-    // El tipo ya existe pero su stack está al máximo: no se supera el tope de 3.
-    if (p.abilities.some((s) => s && s.type === ability.type)) return;
-    let idx = p.abilities.findIndex((s) => s === null);
-    if (idx === -1) idx = p.selectedAbility;
-    p.abilities[idx] = { ...ability, count: 1 };
+    // El mismo tipo solo apila en su casillero y nunca supera el tope de 3.
+    slot.count = Math.min(MAX_ABILITY_STACK, (slot.count || 1) + 1);
   }
   function activateSelectedAbility() {
     const p = state.player;
@@ -883,10 +986,14 @@
   function resetHumanoidState(p) {
     if (!p) return;
     p.crouching = false;
+    p.crouchBlend = 0;
     p.r = p.baseR || 18;
     p.jumpTimer = 0;
     p.attackTimer = 0;
     p.attackKind = null;
+    p.attackFinisher = false;
+    p.comboStep = 0;
+    p.comboTimer = 0;
     p.punchCd = 0;
     p.kickCd = 0;
     p.jumpCd = 0;
@@ -980,16 +1087,23 @@
     p.jumpCd = Math.max(0, p.jumpCd - dt);
     if (p.attackTimer > 0) {
       p.attackTimer = Math.max(0, p.attackTimer - dt);
-      if (p.attackTimer === 0) p.attackKind = null;
+      if (p.attackTimer === 0) { p.attackKind = null; p.attackFinisher = false; }
     }
     if (p.jumpTimer > 0) {
       p.jumpTimer = Math.max(0, p.jumpTimer - dt);
       if (p.jumpTimer === 0) spawnParticleBurst(p.x, p.y + 14, '#cfe6ff', 6);
     }
+    // Ventana de combo: si pasa sin encadenar otro golpe, la cadena se reinicia.
+    if (p.comboTimer > 0) {
+      p.comboTimer = Math.max(0, p.comboTimer - dt);
+      if (p.comboTimer === 0) p.comboStep = 0;
+    }
 
     const humanoid = p.rank === 3;
     const wantCrouch = humanoid && isHeld('crouch') && p.jumpTimer <= 0;
     p.crouching = wantCrouch;
+    // Transicion suave de la postura agachada (animacion).
+    p.crouchBlend = clamp((p.crouchBlend || 0) + (wantCrouch ? 1 : -1) * Math.min(1, dt * 14), 0, 1);
     const targetR = wantCrouch ? CONFIG.ROBOT_CROUCH_R : (p.baseR || 18);
     if (p.r !== targetR) p.r = targetR;
 
@@ -1000,16 +1114,15 @@
 
     // Puñetazo y patada: se disparan al presionar, no al mantener.
     if (punchHeld && !prev.punch && p.punchCd <= 0 && p.attackTimer <= 0) {
-      p.punchCd = CONFIG.PUNCH_CD;
-      p.attackTimer = CONFIG.PUNCH_ANIM;
-      p.attackKind = 'punch';
-      applyPlayerMelee('punch');
+      if (p.crouching) {
+        // Agachado + puñetazo: barrida baja de arco amplio (fuera de la cadena de combo).
+        startMeleeAttack(p, 'sweep', 0);
+      } else {
+        startComboAttack(p, 'punch');
+      }
     }
     if (kickHeld && !prev.kick && p.kickCd <= 0 && p.attackTimer <= 0) {
-      p.kickCd = CONFIG.KICK_CD;
-      p.attackTimer = CONFIG.KICK_ANIM;
-      p.attackKind = 'kick';
-      applyPlayerMelee('kick');
+      startComboAttack(p, 'kick');
     }
     // Salto: no se puede saltar agachado ni en el aire.
     if (jumpHeld && !prev.jump && p.jumpCd <= 0 && p.jumpTimer <= 0 && !p.crouching) {
@@ -1185,16 +1298,19 @@
     if (mods.shieldActive) { spawnParticleBurst(p.x, p.y, '#66cfff', 8); return; }
     // Salto del robot humanoide: esquiva el golpe mientras esta en el aire.
     if (p.rank === 3 && p.jumpTimer > 0) { spawnParticleBurst(p.x, p.y, '#bfe9ff', 6); return; }
+    // Agachado: el robot encaja el golpe y reduce el daño recibido un 40 %.
+    const guardMul = (p.rank === 3 && p.crouching) ? CONFIG.ROBOT_CROUCH_DMG_MUL : 1;
     // Rangos 1-3: la barra absorbe el daño antes que el HP.
     if (p.rank >= 1 && p.robotCharge > 0) {
-      const absorbed = Math.max(1, Math.round(amount * CONFIG.RANK_DEFENSE_MUL));
+      const absorbed = Math.max(1, Math.round(amount * CONFIG.RANK_DEFENSE_MUL * guardMul));
       p.robotCharge = Math.max(0, p.robotCharge - absorbed);
       const hitColor = p.rank === 1 ? '#66cfff' : (p.rank === 2 ? '#ffc233' : '#9fe8ff');
       spawnParticleBurst(p.x, p.y, hitColor, 12);
       if (p.robotCharge <= 0) breakRank(p);
       return;
     }
-    p.hp -= amount;
+    const hpDmg = Math.max(1, Math.round(amount * guardMul));
+    p.hp -= hpDmg;
     spawnParticleBurst(p.x, p.y, '#ff9a9a', 10);
     if (p.hp <= 0) {
       p.hp = 0;
@@ -1206,7 +1322,53 @@
     }
   }
 
+  // --- Poder Láser: haz recto continuo que atraviesa enemigos ---
+  // El temporizador del poder lo lleva powers.js; aquí solo se aplican los
+  // ticks de daño mientras está activo (cada LASER_TICK_INTERVAL segundos).
+  function updateLaser(dt, mods) {
+    const p = state.player;
+    if (!p) return;
+    const active = !!(mods && mods.effects && mods.effects.laser > 0);
+    if (!active) { state.laserTick = 0; return; }
+    state.laserTick = Math.max(0, state.laserTick - dt);
+    if (state.laserTick > 0) return;
+    state.laserTick = LASER_TICK_INTERVAL;
+    fireLaserTick(p);
+  }
+
+  // Daña a todos los enemigos que atraviesa el haz. El jefe es genérico del
+  // motor (×0,8); los enemigos de cada nivel se resuelven con su melee(),
+  // reutilizando el mismo arco estrecho y largo del haz.
+  function fireLaserTick(p) {
+    const angle = p.angle || 0;
+    let dmg = LASER_TICK_DMG;
+    if (isRobotActive()) dmg *= CONFIG.ROBOT_DAMAGE_MUL;
+    dmg = Math.round(dmg);
+    const strike = {
+      kind: 'laser', x: p.x, y: p.y, angle,
+      range: Math.hypot(W, H) * 1.1, arc: LASER_ARC, dmg,
+      knockback: 0, finisher: false,
+    };
+    if (state.boss && meleeHits(strike, state.boss.x, state.boss.y, state.boss.r)) {
+      const bossDmg = Math.max(1, Math.round(dmg * LASER_BOSS_DMG_MUL));
+      damageBoss(bossDmg, state.boss.x, state.boss.y);
+      spawnDamageText(state.boss.x, state.boss.y - state.boss.r * 0.4, bossDmg, { color: '#ffb3c2' });
+    }
+    const def = state.currentLevelDef;
+    if (def && typeof def.melee === 'function') def.melee(api, strike);
+  }
+
   // --- Golpes cuerpo a cuerpo del robot humanoide (rango 3) ---
+  // Movimientos disponibles: cada uno define alcance, arco, daño base,
+  // animacion, recarga, empuje y color de su estela.
+  const MELEE_MOVES = {
+    punch:    { label: 'Puñetazo',           range: CONFIG.PUNCH_RANGE,    arc: CONFIG.PUNCH_ARC,    dmg: CONFIG.PUNCH_DMG,    anim: CONFIG.PUNCH_ANIM,    cd: CONFIG.PUNCH_CD,    knockback: CONFIG.PUNCH_KNOCKBACK,    color: '#9fe8ff' },
+    kick:     { label: 'Patada',             range: CONFIG.KICK_RANGE,     arc: CONFIG.KICK_ARC,     dmg: CONFIG.KICK_DMG,     anim: CONFIG.KICK_ANIM,     cd: CONFIG.KICK_CD,     knockback: CONFIG.KICK_KNOCKBACK,     color: '#ffd34d' },
+    sweep:    { label: 'Barrida',            range: CONFIG.SWEEP_RANGE,    arc: CONFIG.SWEEP_ARC,    dmg: CONFIG.SWEEP_DMG,    anim: CONFIG.SWEEP_ANIM,    cd: CONFIG.SWEEP_CD,    knockback: CONFIG.SWEEP_KNOCKBACK,    color: '#7fffe0' },
+    uppercut: { label: '¡Gancho!',           range: CONFIG.UPPERCUT_RANGE, arc: CONFIG.UPPERCUT_ARC, dmg: CONFIG.UPPERCUT_DMG, anim: CONFIG.UPPERCUT_ANIM, cd: CONFIG.FINISHER_CD, knockback: CONFIG.UPPERCUT_KNOCKBACK, color: '#ffb36b' },
+    spinkick: { label: '¡Patada giratoria!', range: CONFIG.SPINKICK_RANGE, arc: CONFIG.SPINKICK_ARC, dmg: CONFIG.SPINKICK_DMG, anim: CONFIG.SPINKICK_ANIM, cd: CONFIG.FINISHER_CD, knockback: CONFIG.SPINKICK_KNOCKBACK, color: '#ff8fe0' },
+  };
+
   // Comprueba si un circulo (x, y, r) cae dentro del arco del golpe.
   function meleeHits(strike, x, y, r) {
     const dx = x - strike.x;
@@ -1219,29 +1381,128 @@
     return Math.abs(diff) <= strike.arc / 2 + Math.atan2(r, Math.max(1, d));
   }
 
-  function applyPlayerMelee(kind) {
+  // --- Efectos de impacto de los golpes: sacudida, hit-stop y textos ---
+  function addShake(intensity, duration = 0.16) {
+    if (!(intensity > 0)) return;
+    state.shake = Math.max(state.shake, intensity);
+    state.shakeTime = Math.max(state.shakeTime, duration);
+  }
+
+  function addHitStop(seconds) {
+    if (seconds > 0) state.hitStop = Math.max(state.hitStop, seconds);
+  }
+
+  function spawnFloatText(x, y, text, color = '#ffffff', size = 16) {
+    state.floatTexts.push({
+      x, y, vy: -46, life: 0.7, maxLife: 0.7,
+      text: String(text), color, size,
+    });
+  }
+
+  // Los niveles llaman a api.spawnDamageText(x, y, daño, opciones) por cada
+  // enemigo alcanzado para mostrar el numero de daño flotante.
+  function spawnDamageText(x, y, amount, opts = {}) {
+    const finisher = !!opts.finisher;
+    spawnFloatText(
+      x + rand(-6, 6), y - 8, amount,
+      opts.color || (finisher ? '#ffd34d' : '#ffffff'),
+      finisher ? 22 : 15
+    );
+  }
+
+  // Encadena puñetazos y patadas: 1.er golpe normal, 2.º reforzado (+15 %)
+  // y 3.º remate (gancho con puñetazo, patada giratoria con patada).
+  function startComboAttack(p, baseKind) {
+    const chained = p.comboTimer > 0 && p.comboStep > 0;
+    const step = chained ? Math.min(3, p.comboStep + 1) : 1;
+    let kind = baseKind;
+    if (step >= 3) kind = baseKind === 'kick' ? 'spinkick' : 'uppercut';
+    startMeleeAttack(p, kind, step);
+    if (step >= 3) {
+      // El remate cierra la cadena y deja una breve recuperacion en ambos ataques.
+      p.comboStep = 0;
+      p.comboTimer = 0;
+      p.punchCd = Math.max(p.punchCd, CONFIG.FINISHER_CD);
+      p.kickCd = Math.max(p.kickCd, CONFIG.FINISHER_CD);
+    } else {
+      p.comboStep = step;
+      p.comboTimer = CONFIG.COMBO_WINDOW;
+    }
+  }
+
+  // Ejecuta un golpe cuerpo a cuerpo: fija animacion/recarga y aplica el daño.
+  function startMeleeAttack(p, kind, comboStep) {
+    const move = MELEE_MOVES[kind];
+    if (!move) return;
+    p.attackKind = kind;
+    p.attackFinisher = comboStep >= 3 || kind === 'uppercut' || kind === 'spinkick';
+    p.attackTimer = move.anim;
+    if (kind === 'punch') p.punchCd = CONFIG.PUNCH_CD;
+    else if (kind === 'kick') p.kickCd = CONFIG.KICK_CD;
+    else if (kind === 'sweep') p.punchCd = CONFIG.SWEEP_CD;
+    applyPlayerMelee(kind, comboStep);
+  }
+
+  function applyPlayerMelee(kind, comboStep = 1) {
     const p = state.player;
     if (!p) return;
-    const isKick = kind === 'kick';
-    const range = isKick ? CONFIG.KICK_RANGE : CONFIG.PUNCH_RANGE;
-    const arc = isKick ? CONFIG.KICK_ARC : CONFIG.PUNCH_ARC;
-    const baseDmg = isKick ? CONFIG.KICK_DMG : CONFIG.PUNCH_DMG;
-    const dmgMul = isRobotActive() ? CONFIG.ROBOT_DAMAGE_MUL : 1;
-    const dmg = Math.round(baseDmg * dmgMul);
+    const move = MELEE_MOVES[kind] || MELEE_MOVES.punch;
+    const isFinisher = comboStep >= 3 || kind === 'uppercut' || kind === 'spinkick';
+    // 2.º golpe encadenado: +15 % de daño. El poder Robot suma su +10 %.
+    let dmg = move.dmg;
+    if (comboStep === 2) dmg *= CONFIG.COMBO_STEP2_DMG_MUL;
+    if (isRobotActive()) dmg *= CONFIG.ROBOT_DAMAGE_MUL;
+    dmg = Math.round(dmg);
     const strike = {
-      kind, x: p.x, y: p.y, angle: p.angle || 0, range, arc, dmg,
-      knockback: isKick ? CONFIG.KICK_KNOCKBACK : CONFIG.PUNCH_KNOCKBACK,
+      kind, x: p.x, y: p.y, angle: p.angle || 0,
+      range: move.range, arc: move.arc, dmg,
+      knockback: move.knockback, finisher: isFinisher,
     };
-    const fx = p.x + Math.cos(strike.angle) * (range * 0.6);
-    const fy = p.y + Math.sin(strike.angle) * (range * 0.6);
-    spawnParticleBurst(fx, fy, isKick ? '#ffd34d' : '#9fe8ff', isKick ? 10 : 6);
-    // El jefe es generico del motor: se golpea aqui con la misma logica que las balas.
-    if (state.boss && meleeHits(strike, state.boss.x, state.boss.y, state.boss.r)) {
-      damageBoss(dmg, state.boss.x - Math.cos(strike.angle) * state.boss.r * 0.6, state.boss.y - Math.sin(strike.angle) * state.boss.r * 0.6);
+    const fx = p.x + Math.cos(strike.angle) * (move.range * 0.6);
+    const fy = p.y + Math.sin(strike.angle) * (move.range * 0.6);
+    // Chispas direccionales en el sentido del golpe.
+    const sparkCount = isFinisher ? 12 : 6;
+    for (let i = 0; i < sparkCount; i++) {
+      const a = strike.angle + rand(-move.arc * 0.35, move.arc * 0.35);
+      const spd = rand(120, isFinisher ? 340 : 240);
+      const life = rand(0.18, 0.34);
+      state.particles.push({
+        x: fx, y: fy, vx: Math.cos(a) * spd, vy: Math.sin(a) * spd,
+        life, maxLife: life, r: rand(2, 3.6), color: move.color,
+      });
     }
-    // Enemigos propios de cada nivel.
+
+    let hits = 0;
+    // El jefe es generico del motor: se golpea aqui con la misma logica que las balas.
+    // El cuerpo a cuerpo pega menos a los jefes para no facilitar demasiado sus batallas.
+    if (state.boss && meleeHits(strike, state.boss.x, state.boss.y, state.boss.r)) {
+      const bossDmg = Math.max(1, Math.round(dmg * CONFIG.MELEE_BOSS_DMG_MUL));
+      const hitX = state.boss.x - Math.cos(strike.angle) * state.boss.r * 0.6;
+      const hitY = state.boss.y - Math.sin(strike.angle) * state.boss.r * 0.6;
+      damageBoss(bossDmg, hitX, hitY);
+      spawnDamageText(state.boss.x, state.boss.y - state.boss.r * 0.4, bossDmg, {
+        color: isFinisher ? '#ffd34d' : '#ffe9a6', finisher: isFinisher,
+      });
+      hits++;
+    }
+    // Enemigos propios de cada nivel: devuelven cuantos alcanzaron.
     const def = state.currentLevelDef;
-    if (def && typeof def.melee === 'function') def.melee(api, strike);
+    if (def && typeof def.melee === 'function') hits += def.melee(api, strike) || 0;
+
+    if (hits > 0) {
+      // Respuesta de impacto: hit-stop, sacudida, onda expansiva y aviso de remate.
+      addHitStop(isFinisher ? CONFIG.HITSTOP_FINISHER : CONFIG.HITSTOP_HIT);
+      addShake(isFinisher ? CONFIG.SHAKE_FINISHER : CONFIG.SHAKE_HIT, isFinisher ? 0.24 : 0.14);
+      state.meleeFx.push({
+        x: fx, y: fy, angle: strike.angle, range: move.range, arc: move.arc,
+        color: move.color, kind, finisher: isFinisher,
+        life: isFinisher ? 0.26 : 0.18, maxLife: isFinisher ? 0.26 : 0.18,
+      });
+      if (isFinisher) {
+        spawnFloatText(p.x, p.y - 34, move.label, move.color, 19);
+        spawnParticleBurst(p.x + Math.cos(strike.angle) * 14, p.y + Math.sin(strike.angle) * 14, '#ffffff', 10);
+      }
+    }
   }
 
   // Giro en pasos de 15° con la tecla configurable: un paso por toque y,
@@ -1287,6 +1548,20 @@
     const p = state.player;
     if (!p) return;
     if (state.gameOver || state.win) { resetMouseMovement(); return; }
+    // Hit-stop: micro pausa que da peso al impacto de los golpes cuerpo a cuerpo.
+    if (state.hitStop > 0) {
+      state.hitStop = Math.max(0, state.hitStop - dt);
+      dt *= 0.12;
+    }
+    // Efectos de impacto: sacudida de camara, ondas de golpe y textos flotantes.
+    if (state.shakeTime > 0) {
+      state.shakeTime = Math.max(0, state.shakeTime - dt);
+      if (state.shakeTime === 0) state.shake = 0;
+    }
+    for (const fx of state.meleeFx) fx.life -= dt;
+    state.meleeFx = state.meleeFx.filter((fx) => fx.life > 0);
+    for (const ft of state.floatTexts) { ft.y += ft.vy * dt; ft.vy *= 0.92; ft.life -= dt; }
+    state.floatTexts = state.floatTexts.filter((ft) => ft.life > 0);
     updateAbilityGesture();
 
     if (p.exploding > 0) {
@@ -1306,7 +1581,7 @@
     // solos mientras la nave esta explotando.
     updateRankState(p, dt);
 
-    const mods = window.GamePowers ? window.GamePowers.getModifiers() : { speedMul: 1, doubleShot: false, tripleShips: false, shieldActive: false, effects: {} };
+    const mods = window.GamePowers ? window.GamePowers.getModifiers() : { fireRateMul: 1, doubleShot: false, tripleShips: false, shieldActive: false, effects: {} };
 
     // Ralentizacion temporal (agarre del pulpo): afecta teclado y mouse.
     if (p.slowTimer > 0) {
@@ -1319,7 +1594,7 @@
     const rules = getPlayerRules();
     const ruleSpeed = rules && typeof rules.speedMul === 'number' ? rules.speedMul : 1;
 
-    const speed = CONFIG.PLAYER_SPEED * mods.speedMul * slowMul * robotMul * crouchMul * ruleSpeed;
+    const speed = CONFIG.PLAYER_SPEED * slowMul * robotMul * crouchMul * ruleSpeed;
     // Movimiento direccional (teclas o botones) y movimiento directo del mouse.
     // Las carreras pueden desactivar el envolvimiento y fijar limites de pista.
     const moveX = (isHeld('moveRight') ? 1 : 0) - (isHeld('moveLeft') ? 1 : 0);
@@ -1353,8 +1628,10 @@
     }
 
     // Disparo automático continuo mientras la nave está en partida.
-    p.fireCooldown -= dt;
-    if (p.fireCooldown <= 0) { shootPlayer(mods); p.fireCooldown = CONFIG.PLAYER_FIRE_DELAY; }
+    // El poder Velocidad duplica la cadencia (×2) en cualquier estado.
+    const fireDelay = CONFIG.PLAYER_FIRE_DELAY / (mods.fireRateMul || 1);
+    p.fireCooldown = Math.min(p.fireCooldown, fireDelay) - dt;
+    if (p.fireCooldown <= 0) { shootPlayer(mods); p.fireCooldown = fireDelay; }
     if (p.invuln > 0) { p.invuln -= dt; p.blink += dt * 12; }
 
     for (const b of state.bullets) { b.x += b.vx * dt; b.y += b.vy * dt; }
@@ -1374,6 +1651,8 @@
 
     if (window.GamePowers) {
       window.GamePowers.update(dt, { player: state.player, height: H, gameOver: state.gameOver, win: state.win, addAbility: addAbilityToSlot });
+      // Poder Láser: daño por tick del haz (se resuelve tras mover enemigos).
+      updateLaser(dt, window.GamePowers.getModifiers());
     }
 
     handleCollisions();
@@ -1583,12 +1862,18 @@
       const prog = clamp(1 - p.jumpTimer / CONFIG.JUMP_TIME, 0, 1);
       z = Math.sin(Math.PI * prog) * CONFIG.JUMP_HEIGHT;
     }
-    const crouch = !!p.crouching;
+    const crouchBlend = clamp(p.crouchBlend !== undefined ? p.crouchBlend : (p.crouching ? 1 : 0), 0, 1);
     const walk = p.moving ? Math.sin(p.walkPhase || 0) : Math.sin(t * 2) * 0.25;
     const attacking = p.attackTimer > 0 && !!p.attackKind;
-    const attackTotal = p.attackKind === 'kick' ? CONFIG.KICK_ANIM : CONFIG.PUNCH_ANIM;
+    const move = attacking ? MELEE_MOVES[p.attackKind] : null;
+    const attackTotal = move ? move.anim : CONFIG.PUNCH_ANIM;
     const atkProg = attacking ? clamp(1 - p.attackTimer / attackTotal, 0, 1) : 0;
     const atk = attacking ? Math.sin(atkProg * Math.PI) : 0; // 0 -> 1 -> 0 durante el golpe
+    const isPunch = attacking && p.attackKind === 'punch';
+    const isKick = attacking && p.attackKind === 'kick';
+    const isSweep = attacking && p.attackKind === 'sweep';
+    const isUpper = attacking && p.attackKind === 'uppercut';
+    const isSpin = attacking && p.attackKind === 'spinkick';
 
     // Sombra en el suelo.
     ctx.save();
@@ -1600,7 +1885,12 @@
     ctx.save();
     ctx.translate(p.x, p.y - z);
     ctx.scale(facing, 1);
-    if (crouch) ctx.scale(1, 0.78); // agachado: el cuerpo se comprime hacia el piso
+    // Agachado: el cuerpo se comprime suavemente hacia el piso (transicion crouchBlend).
+    if (crouchBlend > 0.001) ctx.scale(1, Math.max(0.5, 1 - 0.22 * crouchBlend));
+    // La barrida baja aun mas el torso durante el golpe.
+    if (isSweep) ctx.scale(1, Math.max(0.5, 1 - 0.12 * atk));
+    // Patada giratoria: giro completo del cuerpo alrededor del centro.
+    if (isSpin) ctx.rotate(atkProg * Math.PI * 2);
 
     const hipY = 4;
     const footY = 21;
@@ -1613,11 +1903,12 @@
       ctx.fillStyle = metal;
       ctx.beginPath(); ctx.ellipse(footX + 2, footY - lift + 1, 6, 3.5, 0, 0, Math.PI * 2); ctx.fill();
     };
-    const kickLeg = attacking && p.attackKind === 'kick' ? atk * 24 : 0;
-    const punchArm = attacking && p.attackKind === 'punch' ? atk * 26 : 0;
-    const drawArm = (shoulderX, shoulderY, extend, swing) => {
+    const kickLeg = isKick ? atk * 24 : (isSpin ? atk * 28 : (isSweep ? atk * 22 : 0));
+    const punchArm = isPunch ? atk * 26 : 0;
+    const upperArm = isUpper ? atk * 20 : 0;
+    const drawArm = (shoulderX, shoulderY, extend, swing, liftMul = 0.45) => {
       const handX = shoulderX + 4 + extend + swing * 3;
-      const handY = shoulderY + 12 - extend * 0.45;
+      const handY = shoulderY + 12 - extend * liftMul;
       ctx.strokeStyle = metal; ctx.lineWidth = 6; ctx.lineCap = 'round';
       ctx.beginPath(); ctx.moveTo(shoulderX, shoulderY); ctx.lineTo(handX, handY); ctx.stroke();
       ctx.fillStyle = accent;
@@ -1669,8 +1960,8 @@
       ctx.fillStyle = '#ffd34d'; ctx.beginPath(); ctx.arc(-6, -33, 1.8, 0, Math.PI * 2); ctx.fill();
     }
 
-    // Brazo delantero (da el puñetazo).
-    drawArm(8, -8, punchArm, -walk);
+    // Brazo delantero (da el puñetazo o el gancho ascendente).
+    drawArm(8, -8, isUpper ? upperArm : punchArm, -walk, isUpper ? 2.2 : 0.45);
 
     ctx.restore();
   }
@@ -1825,6 +2116,7 @@
 
     if (humanoid) {
       drawHumanoidRobot(p, bodyColor);
+      drawComboBadge(p);
     } else if (isRobotActive()) {
       // Poder Robot: robot del nivel activo tras terminar su ensamblaje.
       drawPlayerRobot(p, bodyColor);
@@ -1936,108 +2228,160 @@
     ctx.restore();
   }
 
-  // Poder "Ruta Segura": proyecta las trayectorias enemigas y resalta carriles libres.
-  function segmentIntersectsRect(x1, y1, x2, y2, rx, ry, rw, rh) {
-    const dx = x2 - x1; const dy = y2 - y1;
-    let t0 = 0; let t1 = 1;
-    const p = [-dx, dx, -dy, dy];
-    const q = [x1 - rx, rx + rw - x1, y1 - ry, ry + rh - y1];
-    for (let i = 0; i < 4; i++) {
-      if (p[i] === 0) { if (q[i] < 0) return false; }
-      else {
-        const r = q[i] / p[i];
-        if (p[i] < 0) { if (r > t1) return false; if (r > t0) t0 = r; }
-        else { if (r < t0) return false; if (r < t1) t1 = r; }
-      }
-    }
-    return t0 <= t1;
+  // Poder "Láser": punto donde el haz sale de la pantalla (sigue el apuntado).
+  function laserBeamEnd(p) {
+    const angle = p.angle || 0;
+    const cos = Math.cos(angle);
+    const sin = Math.sin(angle);
+    let t = Infinity;
+    if (cos > 1e-4) t = Math.min(t, (W - p.x) / cos);
+    else if (cos < -1e-4) t = Math.min(t, -p.x / cos);
+    if (sin > 1e-4) t = Math.min(t, (H - p.y) / sin);
+    else if (sin < -1e-4) t = Math.min(t, -p.y / sin);
+    if (!isFinite(t) || t < 0) t = 0;
+    return { x: p.x + cos * t, y: p.y + sin * t };
   }
 
-  function drawRouteOverlay() {
+  // Dibuja el haz continuo desde la nave hasta el borde de la pantalla.
+  function drawLaserBeam() {
     const mods = window.GamePowers ? window.GamePowers.getModifiers() : null;
-    const remaining = mods && mods.effects ? mods.effects.route : 0;
-    if (!remaining || remaining <= 0) return;
+    const remaining = mods && mods.effects ? mods.effects.laser : 0;
     const p = state.player;
-    if (!p) return;
+    if (!remaining || remaining <= 0 || !p || p.exploding > 0) return;
+    const end = laserBeamEnd(p);
+    const angle = p.angle || 0;
     const now = performance.now() / 1000;
-    const laneW = W / ROUTE_LANES;
-    const bandTop = p.y - ROUTE_BAND_HALF;
-    const bandH = ROUTE_BAND_HALF * 2;
-    const blocked = new Array(ROUTE_LANES).fill(false);
+    const pulse = 0.5 + 0.5 * Math.sin(now * 24);
+    const nose = (p.baseR || 18) + 6;
+    const startX = p.x + Math.cos(angle) * nose;
+    const startY = p.y + Math.sin(angle) * nose;
 
     ctx.save();
-    // 1) Trayectorias futuras de las balas enemigas (lineas rojas punteadas).
-    ctx.lineWidth = 1.5;
-    for (const b of state.enemyBullets) {
-      const ex = b.x + b.vx * ROUTE_LOOKAHEAD;
-      const ey = b.y + b.vy * ROUTE_LOOKAHEAD;
-      ctx.strokeStyle = 'rgba(255,90,90,0.5)';
-      ctx.setLineDash([5, 5]);
-      ctx.beginPath(); ctx.moveTo(b.x, b.y); ctx.lineTo(ex, ey); ctx.stroke();
-      // Punta de flecha al final de la trayectoria.
-      const ang = Math.atan2(b.vy, b.vx);
-      ctx.setLineDash([]);
-      ctx.fillStyle = 'rgba(255,120,120,0.75)';
-      ctx.beginPath();
-      ctx.moveTo(ex, ey);
-      ctx.lineTo(ex - Math.cos(ang - 0.4) * 9, ey - Math.sin(ang - 0.4) * 9);
-      ctx.lineTo(ex - Math.cos(ang + 0.4) * 9, ey - Math.sin(ang + 0.4) * 9);
-      ctx.closePath(); ctx.fill();
-      // Marca los carriles por donde pasara el disparo cerca de la altura del jugador.
-      const pad = (b.r || 4) + 6;
-      for (let i = 0; i < ROUTE_LANES; i++) {
-        if (blocked[i]) continue;
-        if (segmentIntersectsRect(b.x, b.y, ex, ey, i * laneW - pad, bandTop - pad, laneW + pad * 2, bandH + pad * 2)) {
-          blocked[i] = true;
-        }
-      }
+    ctx.lineCap = 'round';
+    // Halo exterior, haz medio y nucleo brillante.
+    const layers = [
+      { w: 22 + pulse * 6, style: 'rgba(255, 77, 109, 0.20)' },
+      { w: 10 + pulse * 3, style: 'rgba(255, 125, 155, 0.55)' },
+      { w: 3.5, style: 'rgba(255, 240, 245, 0.95)' },
+    ];
+    for (const layer of layers) {
+      ctx.strokeStyle = layer.style;
+      ctx.lineWidth = layer.w;
+      ctx.beginPath(); ctx.moveTo(startX, startY); ctx.lineTo(end.x, end.y); ctx.stroke();
     }
-    ctx.setLineDash([]);
-
-    // 2) Carriles seguros (franjas verdes); el mas cercano a la nave se marca mas fuerte.
-    let nearest = -1; let nearestDist = Infinity;
-    for (let i = 0; i < ROUTE_LANES; i++) {
-      if (blocked[i]) continue;
-      const center = i * laneW + laneW / 2;
-      const d = Math.abs(center - p.x);
-      if (d < nearestDist) { nearestDist = d; nearest = i; }
-    }
-    for (let i = 0; i < ROUTE_LANES; i++) {
-      if (blocked[i]) continue;
-      const lx = i * laneW; const isNear = i === nearest;
-      const pulse = 0.5 + 0.5 * Math.sin(now * 6);
-      ctx.fillStyle = isNear ? `rgba(77,255,184,${0.16 + 0.08 * pulse})` : 'rgba(77,255,184,0.07)';
-      ctx.fillRect(lx + 2, 8, laneW - 4, H - 16);
-      if (isNear) {
-        const cx = lx + laneW / 2;
-        ctx.strokeStyle = `rgba(160,255,214,${0.55 + 0.25 * pulse})`;
-        ctx.lineWidth = 2;
-        ctx.setLineDash([10, 8]);
-        ctx.beginPath(); ctx.moveTo(cx, 10); ctx.lineTo(cx, H - 10); ctx.stroke();
-        // Guia horizontal desde la nave al carril seguro mas cercano.
-        ctx.lineWidth = 1.5;
-        ctx.setLineDash([4, 6]);
-        ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(cx, p.y); ctx.stroke();
-        ctx.setLineDash([]);
-        // Flecha indicando hacia donde moverse.
-        const dir = cx >= p.x ? 1 : -1;
-        ctx.fillStyle = `rgba(160,255,214,${0.7 + 0.25 * pulse})`;
-        ctx.beginPath();
-        ctx.moveTo(cx + dir * 14, p.y);
-        ctx.lineTo(cx + dir * 2, p.y - 8);
-        ctx.lineTo(cx + dir * 2, p.y + 8);
-        ctx.closePath(); ctx.fill();
-      } else {
-        ctx.strokeStyle = 'rgba(77,255,184,0.22)';
-        ctx.lineWidth = 1;
-        ctx.strokeRect(lx + 2, 8, laneW - 4, H - 16);
-      }
-    }
+    // Fogonazo en la boca del cañón y chispa en el borde de la pantalla.
+    ctx.fillStyle = `rgba(255, 190, 205, ${0.7 + 0.3 * pulse})`;
+    ctx.beginPath(); ctx.arc(startX, startY, 6 + pulse * 3, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = `rgba(255, 120, 150, ${0.5 + 0.35 * pulse})`;
+    ctx.beginPath(); ctx.arc(end.x, end.y, 9 + pulse * 5, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath(); ctx.arc(end.x, end.y, 3.5 + pulse * 1.5, 0, Math.PI * 2); ctx.fill();
     ctx.restore();
   }
 
   function drawParticles() {
     for (const p of state.particles) { ctx.globalAlpha = Math.max(0, p.life / p.maxLife); ctx.fillStyle = p.color; ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2); ctx.fill(); ctx.globalAlpha = 1; }
+  }
+
+  // Estelas de los golpes cuerpo a cuerpo: un arco que barre en la direccion
+  // del ataque mientras dura la animacion, mas ondas de impacto al conectar.
+  function drawMeleeFx() {
+    const p = state.player;
+    if (p && p.rank === 3 && p.attackTimer > 0 && p.attackKind && MELEE_MOVES[p.attackKind]) {
+      const move = MELEE_MOVES[p.attackKind];
+      const total = move.anim || 0.2;
+      const prog = clamp(1 - p.attackTimer / total, 0, 1);
+      const a0 = p.angle || 0;
+      const arc = move.arc;
+      const radius = move.range * 0.78;
+      // El arco crece rapido (ease-out) y se desvanece al final del golpe.
+      const ease = 1 - (1 - prog) * (1 - prog);
+      const alpha = clamp(1 - prog, 0, 1) * 0.85 + 0.15 * Math.sin(prog * Math.PI);
+      ctx.save();
+      ctx.translate(p.x, p.y);
+      ctx.rotate(a0);
+      const start = -arc / 2;
+      const end = start + arc * ease;
+      ctx.lineCap = 'round';
+      // Estela principal del barrido.
+      ctx.strokeStyle = move.color;
+      ctx.globalAlpha = alpha * 0.55;
+      ctx.lineWidth = 12;
+      ctx.beginPath(); ctx.arc(0, 0, radius, start, Math.max(start + 0.01, end)); ctx.stroke();
+      // Nucleo brillante en el borde delantero.
+      ctx.globalAlpha = alpha;
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 3.5;
+      ctx.beginPath(); ctx.arc(0, 0, radius, Math.max(start, end - 0.7), Math.max(start + 0.01, end)); ctx.stroke();
+      // La patada giratoria deja un segundo arco en el lado opuesto.
+      if (p.attackKind === 'spinkick') {
+        ctx.strokeStyle = move.color;
+        ctx.globalAlpha = alpha * 0.7;
+        ctx.lineWidth = 9;
+        ctx.beginPath(); ctx.arc(0, 0, radius * 0.72, end, end + arc * ease * 0.6); ctx.stroke();
+      }
+      ctx.restore();
+    }
+    for (const fx of state.meleeFx) {
+      const t = 1 - clamp(fx.life / fx.maxLife, 0, 1); // 0 -> 1
+      const r = fx.range * (0.35 + 0.55 * t);
+      ctx.save();
+      ctx.translate(fx.x, fx.y);
+      ctx.globalAlpha = clamp(1 - t, 0, 1) * 0.9;
+      ctx.strokeStyle = fx.finisher ? '#ffd34d' : fx.color;
+      ctx.lineWidth = fx.finisher ? 5 : 3;
+      ctx.beginPath();
+      if (fx.finisher) ctx.arc(0, 0, r * 1.05, 0, Math.PI * 2);
+      else ctx.arc(0, 0, r, fx.angle - fx.arc * 0.42, fx.angle + fx.arc * 0.42);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  // Numeros de daño y avisos flotantes ("¡Gancho!", "¡Patada giratoria!").
+  function drawFloatTexts() {
+    if (!state.floatTexts.length) return;
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    for (const ft of state.floatTexts) {
+      const k = clamp(ft.life / ft.maxLife, 0, 1);
+      ctx.globalAlpha = Math.min(1, k * 1.6);
+      ctx.font = `bold ${ft.size}px Arial`;
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = 'rgba(10,16,28,0.85)';
+      ctx.strokeText(ft.text, ft.x, ft.y);
+      ctx.fillStyle = ft.color;
+      ctx.fillText(ft.text, ft.x, ft.y);
+    }
+    ctx.restore();
+  }
+
+  // Indicador de combo sobre el robot: x2 / x3 mientras la cadena sigue viva.
+  function drawComboBadge(p) {
+    if (!p || p.rank !== 3) return;
+    if (p.comboStep < 2 || p.comboTimer <= 0) return;
+    const t = performance.now() / 1000;
+    const isMax = p.comboStep >= 3;
+    const color = isMax ? '#ffd34d' : '#9fe8ff';
+    const pulse = 1 + 0.08 * Math.sin(t * 18);
+    ctx.save();
+    ctx.translate(p.x, p.y - 46);
+    ctx.scale(pulse, pulse);
+    ctx.textAlign = 'center';
+    ctx.font = 'bold 15px Arial';
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = 'rgba(10,16,28,0.85)';
+    ctx.strokeText(`COMBO x${p.comboStep}`, 0, 0);
+    ctx.fillStyle = color;
+    ctx.fillText(`COMBO x${p.comboStep}`, 0, 0);
+    // Barra del tiempo restante de la ventana de combo.
+    const w = 44;
+    ctx.fillStyle = 'rgba(10,16,28,0.7)';
+    ctx.fillRect(-w / 2, 6, w, 3);
+    ctx.fillStyle = color;
+    ctx.fillRect(-w / 2, 6, w * clamp(p.comboTimer / CONFIG.COMBO_WINDOW, 0, 1), 3);
+    ctx.restore();
   }
 
   // --- Mecha del marco: abajo-izq -> abajo-der -> arriba-der -> arriba-izq ---
@@ -2194,35 +2538,42 @@
 
     // Los tiempos de habilidades se muestran en el marco, no en texto.
 
-    // Slots habilidades
-    const slots = (p && p.abilities) ? p.abilities : [null, null, null];
+    // Slots de habilidad: 7 casilleros fijos, uno por tipo de poder.
+    // Los vacios muestran su icono atenuado; cada uno guarda hasta 3 copias.
+    const slots = (p && p.abilities) ? p.abilities : ABILITY_SLOTS.map(() => null);
     const selected = p ? p.selectedAbility : 0;
-    const slotY = H - 58; const slotW = 150; const slotH = 38; const startX = W / 2 - (slotW * 3 + 20) / 2;
-    ctx.font = '14px Arial'; ctx.textAlign = 'left';
-    for (let i = 0; i < 3; i++) {
-      const x = startX + i * (slotW + 10); const isSel = i === selected; const slot = slots[i];
+    const slotY = H - 58; const slotH = 38; const slotW = 118; const slotGap = 8;
+    const slotCount = Math.max(1, slots.length);
+    const startX = W / 2 - (slotW * slotCount + slotGap * (slotCount - 1)) / 2;
+    ctx.textAlign = 'left';
+    for (let i = 0; i < slotCount; i++) {
+      const def = ABILITY_SLOTS[i] || {};
+      const x = startX + i * (slotW + slotGap); const isSel = i === selected; const slot = slots[i];
       ctx.fillStyle = isSel ? '#1f3a5a' : '#141c28'; ctx.fillRect(x, slotY, slotW, slotH);
-      ctx.strokeStyle = isSel ? '#7fd7ff' : (slot ? slot.color : '#5a6a80'); ctx.lineWidth = isSel ? 2 : 1; ctx.strokeRect(x, slotY, slotW, slotH);
-      if (slot && slot.type && window.GamePowers && typeof window.GamePowers.drawIcon === 'function') {
-        window.GamePowers.drawIcon(ctx, slot.type, x + 20, slotY + slotH / 2, 9, performance.now() / 1000, i * 1.3, isSel ? 0.8 : 0.5);
-      } else if (slot && slot.color) {
-        ctx.fillStyle = slot.color; ctx.beginPath(); ctx.arc(x + 18, slotY + slotH / 2, 8, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = isSel ? '#7fd7ff' : (slot ? slot.color : '#3d4b63'); ctx.lineWidth = isSel ? 2 : 1; ctx.strokeRect(x, slotY, slotW, slotH);
+      // Icono del poder (atenuado si el casillero esta vacio).
+      if (def.type && window.GamePowers && typeof window.GamePowers.drawIcon === 'function') {
+        window.GamePowers.drawIcon(ctx, def.type, x + 17, slotY + slotH / 2, 8, performance.now() / 1000, i * 1.3, slot ? (isSel ? 0.9 : 0.65) : 0.22);
       }
-      ctx.fillStyle = '#e8eefc'; const name = slot && slot.name ? slot.name : 'Vacio'; ctx.fillText(`${i + 1}. ${name}`, x + 34, slotY + 24);
+      // Numero del casillero (1-7) en la esquina superior izquierda.
+      ctx.fillStyle = '#7f93b3'; ctx.font = '9px Arial';
+      ctx.fillText(String(i + 1), x + 4, slotY + 10);
+      // Nombre del poder; en los casilleros vacios se muestra atenuado.
+      ctx.fillStyle = slot ? '#e8eefc' : '#6d7d99'; ctx.font = '12px Arial';
+      ctx.fillText(slot ? slot.name : (def.name || 'Vacio'), x + 29, slotY + 24);
       if (slot && (slot.count || 1) > 1) {
         ctx.fillStyle = slot.color || '#e8eefc';
-        ctx.font = 'bold 13px Arial';
+        ctx.font = 'bold 12px Arial';
         ctx.textAlign = 'right';
-        ctx.fillText(`x${slot.count}`, x + slotW - 8, slotY + 24);
+        ctx.fillText(`x${slot.count}`, x + slotW - 6, slotY + 24);
         ctx.textAlign = 'left';
-        ctx.font = '14px Arial';
       }
     }
     ctx.fillStyle = '#b9c7e6'; ctx.font = '12px Arial'; ctx.textAlign = 'center';
     const k = state.config.bindings;
     const moveKeys = ['moveUp', 'moveLeft', 'moveDown', 'moveRight'].map((a) => bindingLabel(k[a])).join('/');
-    ctx.fillText(`Mover: ${moveKeys} o mouse | Girar: ${bindingLabel(k.rotateStep)} (${CONFIG.ROTATE_STEP_DEG}°) o ${bindingLabel(k.rotateLeft)}/${bindingLabel(k.rotateRight)} | Disparo: automático | ${bindingLabel(k.changeAbility)}: cambiar | ${bindingLabel(k.activateAbility)}: activar`, W / 2, slotY - 22);
-    ctx.fillText(`${bindingLabel(k.abilityGesture)}: rápido cambia / mantener activa | ${bindingLabel(k.menu)}: menú | Reasigna todo en Configuración`, W / 2, slotY - 8);
+    ctx.fillText(`Mover: ${moveKeys} o mouse | Girar: ${bindingLabel(k.rotateStep)} (${CONFIG.ROTATE_STEP_DEG}°) o ${bindingLabel(k.rotateLeft)}/${bindingLabel(k.rotateRight)} | Disparo: automático | ${bindingLabel(k.changeAbility)}: cambiar | ${bindingLabel(k.activateAbility)}: activar | 1-7: elegir casillero`, W / 2, slotY - 22);
+    ctx.fillText(`${bindingLabel(k.abilityGesture)}: rápido atrás / mantener activa | Clic izq.: siguiente | ${bindingLabel(k.menu)}: menú | Reasigna en Configuración`, W / 2, slotY - 8);
     // Pista contextual del robot humanoide (rango 3).
     if (p && p.rank === 3) {
       ctx.fillStyle = '#c9b8ff';
@@ -2429,11 +2780,22 @@
     drawBackground();
     drawParticles();
     if (state.currentLevelDef && state.currentLevelDef.draw) state.currentLevelDef.draw(ctx, api);
+    // Sacudida de camara: afecta solo a las entidades del mundo, no al fondo ni al HUD.
+    let sx = 0; let sy = 0;
+    if (state.shake > 0 && state.shakeTime > 0) {
+      const mag = state.shake * Math.min(1, state.shakeTime * 12);
+      sx = rand(-mag, mag); sy = rand(-mag, mag);
+    }
+    ctx.save();
+    ctx.translate(sx, sy);
     drawBossAbilityFx();
     if (window.GamePowers) window.GamePowers.draw(ctx);
     drawBullets();
-    drawRouteOverlay();
+    drawLaserBeam();
+    drawMeleeFx();
     drawPlayer();
+    drawFloatTexts();
+    ctx.restore();
     drawBossBar();
     drawHUD();
     drawFuse();
@@ -2455,7 +2817,7 @@
     getLevel, enemySpeedMul,
     spawnParticleBurst, shootEnemy, damagePlayer, addScore,
     slowPlayer, clearSlow, isPlayerShielded,
-    meleeHits,
+    meleeHits, spawnDamageText,
     bossAbilityActive, bossCloneOffsets, bossSpeedMul,
     maybeDrop(x, y) { if (window.GamePowers) window.GamePowers.maybeDrop(x, y); },
   };
