@@ -1,10 +1,12 @@
 /*
   Nivel 1 - Pirata Espacial
   Script de nivel: se registra en window.GameLevels y el motor (index.js) lo carga.
-  Incluye asteroides (que se parten), satelites, gusanos, naves enemigas y el jefe
-  en 2 fases: Barco Pirata -> Esqueleto con espada espacial montado en la luna.
-  Tras vencerlo comienza la fase de fusion: oleadas densas llenan la barra Robot
-  hasta 2000 y los enemigos se fusionan en el jefe final, el Titan Pirata Fusionado.
+  El nivel tiene 3 fases con escenario propio:
+    Fase 1 (zone 1): espacio pirata con asteroides, satelites, gusanos y naves.
+    Fase 2 (zone 2): Gran Carrera Espacial; la nave se mueve en 4 direcciones,
+      dispara y esquiva puertas, rocas y minas que suben/bajan, y naves rivales.
+    Fase 3 (zone 3): guarida del jefe: Barco Pirata -> Esqueleto Lunar -> fusion
+      (barra Robot de 8000) -> Titan Pirata Fusionado.
 */
 (() => {
   'use strict';
@@ -16,14 +18,52 @@
   const FUSION_BOSS_SCORE = 500;
   const FUSION_BOSS_CONTACT_DMG = 90;
 
+  // --- Carrera espacial (Fase 2) ---
+  const RACE_TARGET = 18000;           // distancia total; dura unos 40-45 s
+  const RACE_SCROLL_BASE = 340;        // velocidad base de la pista en px/s
+  const RACE_SPEED_RAMP = 0.6;         // +60% de velocidad al llegar a la meta
+  const RACE_LANE_FRACS = [0.17, 0.335, 0.5, 0.665, 0.83]; // 5 carriles verticales
+  const RACE_COUNTDOWN = 3.2;          // cuenta atras al entrar en la carrera
+  const RACE_FINISH_TIME = 2.2;        // pausa breve antes de aparecer el jefe
+  const RACE_TOPIC = 'FASE 2 - GRAN CARRERA ESPACIAL';
+
+  function makeRaceState() {
+    return {
+      active: false,
+      countdown: 0,
+      distance: 0,
+      progress: 0,
+      speed: 1,
+      scroll: 0,
+      elapsed: 0,
+      hazards: [],
+      racers: [],
+      timers: { wave: 0.8, racer: 2.2 },
+      wave: 0,
+      lastGapLane: 2,
+      finishing: false,
+      finishTimer: 0,
+    };
+  }
+
   // Datos del nivel (se reinician en cada partida).
   function makeLevelState() {
     return {
       asteroids: [], satellites: [], worms: [], enemies: [],
       timers: { asteroid: 1.4, satellite: 2.2, worm: 4.0, enemy: 4.5 },
+      // Fases del nivel: 1 = combate, 2 = carrera, 3 = jefe/fusion.
+      zone: 1,
+      t: 0,
       // enemies -> boss -> fusion (oleadas) -> merging (animacion) -> finalBoss
       stage: 'enemies',
+      // La carrera se inicia al comienzo del siguiente update para no vaciar
+      // los arreglos del nivel en medio de un bucle de colisiones.
+      pendingRace: false,
+      // Avisos centrales de cambio de fase y meta.
       bannerTimer: 0,
+      bannerTitle: '',
+      bannerSub: '',
+      race: makeRaceState(),
       mergeTimer: 0,
       fusionCore: null,
     };
@@ -32,6 +72,16 @@
 
   function reset() {
     L = makeLevelState();
+  }
+
+  function showBanner(title, sub, time = 3.0) {
+    L.bannerTitle = title;
+    L.bannerSub = sub || '';
+    L.bannerTimer = time;
+  }
+
+  function raceLaneY(api, lane) {
+    return api.H * RACE_LANE_FRACS[Math.max(0, Math.min(RACE_LANE_FRACS.length - 1, lane))];
   }
 
   // --- Spawns ---
@@ -96,6 +146,296 @@
     L.enemies.push({ x: api.W + 40, y: api.rand(60, api.H - 60), vx: api.rand(-70, -45) * mul, vy: api.rand(-25, 25) * mul, r: 18, hp: 60, fireCooldown: api.rand(1.0, 1.8), score: 5, contactDmg: 30 });
   }
 
+  // --- Fase 2: Gran Carrera Espacial ---
+  // La nave conserva el disparo automatico y se mueve en 4 direcciones dentro
+  // de la pista. Los obstaculos llegan de frente y muchos oscilan en vertical.
+  function enterRace(api) {
+    const p = api.state.player;
+    L.zone = 2;
+    L.stage = 'race';
+    L.asteroids = []; L.satellites = []; L.worms = []; L.enemies = [];
+    api.state.enemyBullets = [];
+    L.race = makeRaceState();
+    L.race.active = true;
+    L.race.countdown = RACE_COUNTDOWN;
+    L.race.timers.wave = 1.0;
+    L.race.timers.racer = 2.2;
+    if (p) {
+      p.x = api.W * 0.24;
+      p.y = api.H * 0.5;
+      p.slowTimer = 0; p.slowFactor = 1;
+      p.invuln = Math.max(p.invuln || 0, RACE_COUNTDOWN + 0.8);
+    }
+    showBanner(RACE_TOPIC, 'Muevete, dispara y esquiva hasta la meta', 3.2);
+  }
+
+  function startBossZone(api) {
+    const p = api.state.player;
+    L.zone = 3;
+    L.race.active = false;
+    L.race.hazards = []; L.race.racers = [];
+    api.state.enemyBullets = [];
+    L.stage = 'boss';
+    if (p) p.invuln = Math.max(p.invuln || 0, 1.8);
+    showBanner('FASE 3 - GUARIDA DEL TITAN', 'Derrota al jefe pirata', 2.8);
+    spawnBoss(api);
+  }
+
+  function spawnRaceRock(api, lane, offsetX) {
+    const y = raceLaneY(api, lane);
+    L.race.hazards.push({
+      kind: 'rock', x: api.W + 70 + offsetX, baseY: y, y, r: api.rand(21, 26),
+      amp: api.rand(28, 42), freq: api.rand(1.3, 2.1), phase: api.rand(0, Math.PI * 2),
+      t: 0, rot: api.rand(0, Math.PI * 2), vr: api.rand(-2.2, 2.2),
+      contactDmg: 28, destructible: false,
+    });
+  }
+
+  function spawnRaceMine(api, y, offsetX) {
+    L.race.hazards.push({
+      kind: 'mine', x: api.W + 70 + offsetX, baseY: y, y, r: 15,
+      amp: 52, freq: api.rand(1.8, 2.5), phase: api.rand(0, Math.PI * 2),
+      t: 0, rot: 0, vr: 1.8, hp: 40, contactDmg: 24,
+      destructible: true, score: 0,
+    });
+  }
+
+  function spawnRaceWave(api) {
+    const R = L.race;
+    const lanes = RACE_LANE_FRACS.length;
+    R.wave++;
+    // El hueco de la puerta cambia como maximo un carril por oleada para que
+    // siempre sea alcanzable con el movimiento vertical de la nave.
+    const step = Math.floor(api.rand(0, 3)) - 1;
+    const gapLane = api.clamp(R.lastGapLane + step, 0, lanes - 1);
+    R.lastGapLane = gapLane;
+    const gapY = raceLaneY(api, gapLane);
+    R.hazards.push({
+      kind: 'gate', x: api.W + 70, baseY: gapY, gapY, gapH: 200, w: 26,
+      amp: api.rand(22, 34), freq: api.rand(1.0, 1.5), phase: api.rand(0, Math.PI * 2),
+      t: 0, contactDmg: 34,
+    });
+    // Rocas en carriles alejados del hueco (nunca bloquean la ruta segura).
+    const farLanes = [];
+    for (let l = 0; l < lanes; l++) if (Math.abs(l - gapLane) >= 2) farLanes.push(l);
+    if (farLanes.length) {
+      const first = farLanes[Math.floor(api.rand(0, farLanes.length))];
+      spawnRaceRock(api, first, 190);
+      if (farLanes.length > 1 && Math.random() < 0.65) {
+        const rest = farLanes.filter((l) => l !== first);
+        spawnRaceRock(api, rest[Math.floor(api.rand(0, rest.length))], 260);
+      }
+    }
+    // Mina destructible dentro del hueco: se puede disparar o esquivar.
+    if (R.wave % 2 === 0) {
+      spawnRaceMine(api, gapY + api.rand(-18, 18), 320);
+    }
+    // Naves rivales extra: disparan y sueltan puntos al destruirlas.
+    if (R.wave % 3 === 0 && R.racers.length < 3) spawnRaceRacer(api);
+  }
+
+  function spawnRaceRacer(api) {
+    const mul = api.enemySpeedMul();
+    const y = api.rand(api.H * 0.14, api.H * 0.86);
+    L.race.racers.push({
+      kind: 'racer', x: api.W + 90, baseY: y, y, r: 20,
+      hp: 50, maxHp: 50, score: 5, contactDmg: 30,
+      amp: api.rand(35, 70), freq: api.rand(1.2, 2.0), phase: api.rand(0, Math.PI * 2),
+      t: 0, fireCooldown: api.rand(0.9, 1.6), speedBonus: 24 * mul,
+    });
+  }
+
+  function getRaceTrack(api) {
+    return { top: api.H * 0.085, bottom: api.H * 0.915 };
+  }
+
+  function finishRace(api) {
+    const R = L.race;
+    const p = api.state.player;
+    R.finishing = true;
+    R.finishTimer = RACE_FINISH_TIME;
+    R.distance = RACE_TARGET;
+    R.progress = 1;
+    R.hazards = []; R.racers = [];
+    api.state.enemyBullets = [];
+    if (p) p.invuln = Math.max(p.invuln || 0, RACE_FINISH_TIME + 1.6);
+    showBanner('¡META!', 'La guarida del jefe esta al frente', RACE_FINISH_TIME);
+    api.spawnParticleBurst(api.W * 0.62, api.H * 0.5, '#ffd34d', 30);
+    api.spawnParticleBurst(api.W * 0.62, api.H * 0.5, '#7fe8ff', 22);
+  }
+
+  function updateRace(dt, api) {
+    const R = L.race;
+    const W = api.W;
+    const track = getRaceTrack(api);
+    if (!R.active) return;
+
+    if (R.finishing) {
+      R.finishTimer -= dt;
+      R.scroll += 380 * dt;
+      if (R.finishTimer <= 0) startBossZone(api);
+      return;
+    }
+    if (R.countdown > 0) {
+      R.countdown = Math.max(0, R.countdown - dt);
+      R.scroll += 90 * dt; // la pista ya avanza suavemente durante la cuenta atras
+      return;
+    }
+
+    R.elapsed += dt;
+    R.speed = 1 + RACE_SPEED_RAMP * R.progress;
+    const worldSpeed = RACE_SCROLL_BASE * R.speed;
+    R.scroll += worldSpeed * dt;
+    R.distance = Math.min(RACE_TARGET, R.distance + worldSpeed * dt);
+    R.progress = Math.min(1, R.distance / RACE_TARGET);
+    if (R.distance >= RACE_TARGET) { finishRace(api); return; }
+
+    // Oleadas de obstaculos: cada vez mas seguidas a medida que sube la velocidad.
+    R.timers.wave -= dt;
+    if (R.timers.wave <= 0 && R.hazards.length < 24) {
+      spawnRaceWave(api);
+      R.timers.wave = Math.max(0.7, api.rand(0.98, 1.18) - 0.22 * R.progress);
+    }
+    R.timers.racer -= dt;
+    if (R.timers.racer <= 0 && R.racers.length < 3) {
+      spawnRaceRacer(api);
+      R.timers.racer = Math.max(1.5, api.rand(2.3, 3.3) - 0.5 * R.progress);
+    }
+
+    // Obstaculos: avanzan hacia la izquierda y oscilan arriba/abajo.
+    for (const h of R.hazards) {
+      h.t += dt;
+      h.x -= worldSpeed * dt;
+      const offset = Math.sin(h.t * h.freq + h.phase) * h.amp;
+      if (h.kind === 'gate') h.gapY = h.baseY + offset;
+      else {
+        h.y = api.clamp(h.baseY + offset, track.top + 12, track.bottom - 12);
+        h.rot = (h.rot || 0) + (h.vr || 0) * dt;
+      }
+    }
+    R.hazards = R.hazards.filter((h) => h.x > -140 && !h.dead);
+
+    // Naves rivales: se acercan mas rapido que la pista, ondulan y disparan.
+    for (const r of R.racers) {
+      r.t += dt;
+      r.x -= (worldSpeed + r.speedBonus) * dt;
+      r.y = api.clamp(r.baseY + Math.sin(r.t * r.freq + r.phase) * r.amp, track.top + 20, track.bottom - 20);
+      r.fireCooldown -= dt;
+      if (r.fireCooldown <= 0 && r.x < W - 20 && r.x > W * 0.5) {
+        api.shootEnemy(r, 200, 12);
+        r.fireCooldown = api.rand(1.3, 2.1);
+      }
+    }
+    R.racers = R.racers.filter((r) => r.x > -100 && !r.dead);
+  }
+
+  // Colision circulo-rectangulo (puertas) y utilidades de la carrera.
+  function circleRectHit(px, py, pr, rx, ry, rw, rh) {
+    const nx = Math.max(rx, Math.min(px, rx + rw));
+    const ny = Math.max(ry, Math.min(py, ry + rh));
+    const dx = px - nx; const dy = py - ny;
+    return dx * dx + dy * dy < pr * pr;
+  }
+
+  function hazardHitsPlayer(api, h, p) {
+    if (h.kind === 'gate') {
+      const top = h.gapY - h.gapH / 2;
+      const bottom = h.gapY + h.gapH / 2;
+      return circleRectHit(p.x, p.y, p.r, h.x - h.w / 2, -40, h.w, top + 40) ||
+        circleRectHit(p.x, p.y, p.r, h.x - h.w / 2, bottom, h.w, api.H - bottom + 40);
+    }
+    return api.dist(p, h) < p.r + (h.r || 18);
+  }
+
+  function hazardHitsBullet(api, h, b) {
+    if (h.kind === 'gate') {
+      const top = h.gapY - h.gapH / 2;
+      const bottom = h.gapY + h.gapH / 2;
+      return circleRectHit(b.x, b.y, b.r, h.x - h.w / 2, -40, h.w, top + 40) ||
+        circleRectHit(b.x, b.y, b.r, h.x - h.w / 2, bottom, h.w, api.H - bottom + 40);
+    }
+    return api.dist(h, b) < (h.r || 18) + b.r;
+  }
+
+  function raceCollisions(api) {
+    const state = api.state;
+    const p = state.player;
+    const R = L.race;
+    if (!p || p.exploding > 0 || !R.active || R.finishing) return;
+
+    // Balas del jugador vs obstaculos (las puertas y rocas bloquean el disparo;
+    // las minas y naves rivales reciben dano).
+    for (let i = R.hazards.length - 1; i >= 0; i--) {
+      const h = R.hazards[i];
+      for (let j = state.bullets.length - 1; j >= 0; j--) {
+        const b = state.bullets[j];
+        if (!hazardHitsBullet(api, h, b)) continue;
+        state.bullets.splice(j, 1);
+        api.spawnParticleBurst(b.x, b.y, h.kind === 'gate' ? '#ff7b9c' : '#ffd0d0', 4);
+        if (h.destructible) {
+          h.hp -= b.dmg;
+          if (h.hp <= 0) {
+            api.spawnParticleBurst(h.x, h.y, '#ff8fb3', 16);
+            if (h.score) { api.addScore(h.score); api.maybeDrop(h.x, h.y); }
+            R.hazards.splice(i, 1);
+          }
+        }
+        break;
+      }
+    }
+
+    // Balas del jugador vs naves rivales.
+    for (let i = R.racers.length - 1; i >= 0; i--) {
+      const r = R.racers[i];
+      for (let j = state.bullets.length - 1; j >= 0; j--) {
+        const b = state.bullets[j];
+        if (api.dist(r, b) >= r.r + b.r) continue;
+        state.bullets.splice(j, 1);
+        r.hp -= b.dmg;
+        api.spawnParticleBurst(b.x, b.y, '#ffb36b', 5);
+        if (r.hp <= 0) {
+          api.spawnParticleBurst(r.x, r.y, '#ffb36b', 18);
+          api.addScore(r.score);
+          api.maybeDrop(r.x, r.y);
+          R.racers.splice(i, 1);
+        }
+        break;
+      }
+    }
+
+    // Contacto de la nave con obstaculos: el obstaculo se rompe y aplica dano.
+    for (let i = R.hazards.length - 1; i >= 0; i--) {
+      const h = R.hazards[i];
+      if (!hazardHitsPlayer(api, h, p)) continue;
+      api.spawnParticleBurst(h.x, h.y, h.kind === 'mine' ? '#ff8fb3' : '#ffcc88', 14);
+      api.damagePlayer(h.contactDmg || 25);
+      R.hazards.splice(i, 1);
+    }
+
+    // Contacto con naves rivales.
+    for (let i = R.racers.length - 1; i >= 0; i--) {
+      const r = R.racers[i];
+      if (api.dist(p, r) >= p.r + r.r) continue;
+      api.spawnParticleBurst(r.x, r.y, '#ffb36b', 16);
+      api.damagePlayer(r.contactDmg || 30);
+      R.racers.splice(i, 1);
+    }
+  }
+
+  // Reglas de movimiento durante la carrera: sin envolvimiento, limites de
+  // pista y nave orientada hacia la meta. Fuera de la Fase 2 se usa el motor normal.
+  function getPlayerRules(api) {
+    if (L.zone !== 2) return null;
+    return {
+      wrap: false,
+      bounds: {
+        minX: 46, maxX: api.W * 0.54,
+        minY: api.H * 0.085, maxY: api.H * 0.915,
+      },
+      faceAngle: 0,
+    };
+  }
+
   // --- Jefe Nivel 1: Fase 1 Barco Pirata, Fase 2 Esqueleto en la Luna ---
   function spawnBoss(api) {
     api.state.boss = {
@@ -143,7 +483,7 @@
 
   // --- Fase de fusion y jefe final ---
   // Al morir la fase 2 del jefe actual se entrega su recompensa y comienza la
-  // recoleccion de enemigos. La barra Robot marca el progreso hasta 2000.
+  // recoleccion de enemigos. La barra Robot marca el progreso hasta 8000.
   function startFusionPhase(api) {
     const b = api.state.boss;
     const reward = b ? (b.score || 0) : 0;
@@ -155,11 +495,11 @@
     L.fusionCore = null;
 
     // Aparicion inicial para que la fase arranque con accion.
-    for (let i = 0; i < 3; i++) spawnAsteroid(api, 'big');
-    for (let i = 0; i < 2; i++) spawnEnemyShip(api);
-    spawnWorm(api);
-    spawnSatellite(api);
-    L.timers.asteroid = 0.8; L.timers.satellite = 1.2; L.timers.worm = 2.5; L.timers.enemy = 1.0;
+    for (let i = 0; i < 4; i++) spawnAsteroid(api, 'big');
+    for (let i = 0; i < 3; i++) spawnEnemyShip(api);
+    for (let i = 0; i < 2; i++) spawnWorm(api);
+    for (let i = 0; i < 2; i++) spawnSatellite(api);
+    L.timers.asteroid = 0.7; L.timers.satellite = 1.0; L.timers.worm = 2.2; L.timers.enemy = 0.9;
 
     if (reward > 0) api.addScore(reward);
     api.spawnParticleBurst(api.W - 180, api.H / 2, '#ffd34d', 30);
@@ -216,19 +556,33 @@
     if (L.timers.enemy <= 0 && L.enemies.length < cfg.maxE) { spawnEnemyShip(api); L.timers.enemy = api.rand(cfg.enemy[0], cfg.enemy[1]); }
   }
 
-  const SPAWN_NORMAL = { maxA: 5, maxS: 2, maxW: 1, maxE: 3, asteroid: [1.3, 2.1], satellite: [2.2, 3.3], worm: [4.2, 6.4], enemy: [2.8, 4.4] };
-  const SPAWN_FUSION = { maxA: 7, maxS: 3, maxW: 2, maxE: 4, asteroid: [0.8, 1.3], satellite: [1.4, 2.1], worm: [2.6, 3.8], enemy: [1.6, 2.5] };
+  // Densidades aumentadas: mas enemigos en Fase 1, escoltas en el jefe y oleadas
+  // mucho mas densas en la fusion para llenar la barra Robot de 8000.
+  const SPAWN_NORMAL = { maxA: 9, maxS: 4, maxW: 2, maxE: 5, asteroid: [0.8, 1.3], satellite: [1.3, 2.0], worm: [2.4, 3.7], enemy: [1.5, 2.4] };
+  const SPAWN_BOSS = { maxA: 4, maxS: 1, maxW: 0, maxE: 2, asteroid: [1.4, 2.1], satellite: [3.0, 4.2], worm: [99, 99], enemy: [3.2, 4.6] };
+  const SPAWN_FUSION = { maxA: 12, maxS: 6, maxW: 3, maxE: 7, asteroid: [0.55, 0.9], satellite: [0.9, 1.4], worm: [1.7, 2.6], enemy: [1.0, 1.6] };
 
   // --- Update ---
   function update(dt, api) {
     const state = api.state; const W = api.W; const H = api.H;
+    L.t += dt;
     if (L.bannerTimer > 0) L.bannerTimer = Math.max(0, L.bannerTimer - dt);
 
-    if (L.stage === 'enemies') {
+    // Transicion diferida a la carrera: se aplica con el estado del nivel estable.
+    if (L.pendingRace) { L.pendingRace = false; enterRace(api); }
+
+    // Fase 2: la carrera tiene su propio update y no usa los spawns normales.
+    if (L.zone === 2) {
+      updateRace(dt, api);
+      return;
+    }
+
+    if (L.zone === 1) {
+      // Fase 1: combate espacial actual con mas enemigos.
       updateSpawns(dt, api, SPAWN_NORMAL);
     } else if (L.stage === 'boss') {
-      L.timers.asteroid -= dt;
-      if (L.timers.asteroid <= 0 && L.asteroids.length < 2) { spawnAsteroid(api, 'small'); L.timers.asteroid = api.rand(2.0, 3.2); }
+      // Fase 3: durante el jefe tambien salen escoltas para llenar la barra Robot.
+      updateSpawns(dt, api, SPAWN_BOSS);
     } else if (L.stage === 'fusion') {
       if (state.player && state.player.robotCharge >= api.CONFIG.ROBOT_CHARGE_MAX) {
         beginMerging(api);
@@ -401,6 +755,9 @@
     const dist = api.dist;
     if (!p || p.exploding > 0) return;
 
+    // Fase 2: colisiones propias de la carrera (obstaculos y naves rivales).
+    if (L.zone === 2) { raceCollisions(api); return; }
+
     // Balas jugador vs asteroides
     for (let i = L.asteroids.length - 1; i >= 0; i--) {
       const a = L.asteroids[i];
@@ -490,6 +847,85 @@
     }
   }
 
+  // --- Golpes cuerpo a cuerpo del robot humanoide (rango 3) ---
+  // El motor ya comprobo al jefe; aqui se aplican a los enemigos del nivel.
+  function melee(api, strike) {
+    const p = api.state.player;
+    if (!p || p.exploding > 0) return;
+    const hits = api.meleeHits;
+
+    // Fase 2: carrera (minas destructibles y naves rivales).
+    if (L.zone === 2) {
+      const R = L.race;
+      if (!R || !R.active || R.finishing) return;
+      for (let i = R.hazards.length - 1; i >= 0; i--) {
+        const h = R.hazards[i];
+        if (!h.destructible || !hits(strike, h.x, h.y, h.r || 18)) continue;
+        h.hp -= strike.dmg;
+        api.spawnParticleBurst(h.x, h.y, '#ffd0d0', 8);
+        if (h.hp <= 0) {
+          api.spawnParticleBurst(h.x, h.y, '#ff8fb3', 16);
+          if (h.score) { api.addScore(h.score); api.maybeDrop(h.x, h.y); }
+          R.hazards.splice(i, 1);
+        }
+      }
+      for (let i = R.racers.length - 1; i >= 0; i--) {
+        const r = R.racers[i];
+        if (!hits(strike, r.x, r.y, r.r || 20)) continue;
+        r.hp -= strike.dmg;
+        r.x += Math.cos(strike.angle) * strike.knockback * 0.3; // empuje
+        api.spawnParticleBurst(r.x, r.y, '#ffb36b', 8);
+        if (r.hp <= 0) {
+          api.spawnParticleBurst(r.x, r.y, '#ffb36b', 18);
+          api.addScore(r.score); api.maybeDrop(r.x, r.y);
+          R.racers.splice(i, 1);
+        }
+      }
+      return;
+    }
+
+    // Asteroides.
+    for (let i = L.asteroids.length - 1; i >= 0; i--) {
+      const a = L.asteroids[i];
+      if (!hits(strike, a.x, a.y, a.r)) continue;
+      a.hp -= strike.dmg;
+      api.spawnParticleBurst(a.x, a.y, '#ffcc88', 6);
+      if (a.hp <= 0) destroyAsteroid(api, a, i);
+    }
+    // Satellites.
+    for (let i = L.satellites.length - 1; i >= 0; i--) {
+      const s = L.satellites[i];
+      if (!hits(strike, s.x, s.y, s.r)) continue;
+      s.hp -= strike.dmg;
+      api.spawnParticleBurst(s.x, s.y, '#9ad0ff', 6);
+      if (s.hp <= 0) { api.spawnParticleBurst(s.x, s.y, '#9ad0ff', 12); api.maybeDrop(s.x, s.y); L.satellites.splice(i, 1); }
+    }
+    // Gusanos: el golpe puede danar varios segmentos a la vez.
+    for (let i = L.worms.length - 1; i >= 0; i--) {
+      const g = L.worms[i];
+      const pos = getWormSegmentPositions(g);
+      let any = false;
+      for (let k = 0; k < g.segments.length; k++) {
+        const seg = g.segments[k]; if (!seg.alive) continue;
+        const sp = pos[k];
+        if (!hits(strike, sp.x, sp.y, sp.r)) continue;
+        seg.hp -= strike.dmg; any = true;
+        api.spawnParticleBurst(sp.x, sp.y, g.color, 8);
+        if (seg.hp <= 0) { seg.alive = false; api.spawnParticleBurst(sp.x, sp.y, g.color, 10); }
+      }
+      if (any && g.segments.every((s) => !s.alive)) { api.addScore(g.score); api.maybeDrop(g.x, g.y); L.worms.splice(i, 1); }
+    }
+    // Naves enemigas.
+    for (let i = L.enemies.length - 1; i >= 0; i--) {
+      const e = L.enemies[i];
+      if (!hits(strike, e.x, e.y, e.r)) continue;
+      e.hp -= strike.dmg;
+      e.x += Math.cos(strike.angle) * strike.knockback * 0.3;
+      api.spawnParticleBurst(e.x, e.y, '#ffb36b', 8);
+      if (e.hp <= 0) { api.spawnParticleBurst(e.x, e.y, '#ffb36b', 16); api.addScore(e.score); api.maybeDrop(e.x, e.y); L.enemies.splice(i, 1); }
+    }
+  }
+
   // --- Dibujo ---
   // Robot espacial del nivel 1. Coordenadas locales: centro (0,0) y frente hacia +X.
   // El motor ya aplica traslacion, giro y escala; el color indica la vida de la nave.
@@ -537,8 +973,397 @@
     ctx.restore();
   }
 
+  // --- Fondos por fase ---
+  // Fase 1: campo de estrellas original (aspecto actual del nivel).
+  function drawSpaceBackdrop(ctx, api) {
+    const W = api.W; const H = api.H;
+    ctx.fillStyle = '#04060d';
+    ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = 'rgba(255,255,255,0.8)';
+    for (let i = 0; i < 70; i++) {
+      const x = (i * 97) % W;
+      const y = (i * 53) % H;
+      ctx.fillRect(x, y, 2, 2);
+    }
+  }
+
+  // Fase 2: circuito espacial con parallax, carriles, balizas y lineas de velocidad.
+  function drawRaceBackdrop(ctx, api) {
+    const W = api.W; const H = api.H;
+    const R = L.race;
+    const t = L.t;
+    const top = H * 0.085; const bottom = H * 0.915;
+    ctx.clearRect(0, 0, W, H);
+    const grad = ctx.createLinearGradient(0, 0, 0, H);
+    grad.addColorStop(0, '#08122e');
+    grad.addColorStop(0.5, '#151042');
+    grad.addColorStop(1, '#1d0b36');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, W, H);
+
+    // Nebulosas lejanas.
+    ctx.save();
+    ctx.globalAlpha = 0.16;
+    ctx.fillStyle = '#5b3cff';
+    ctx.beginPath(); ctx.ellipse(W * 0.72, H * 0.28, 240, 90, -0.25, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#00b7ff';
+    ctx.beginPath(); ctx.ellipse(W * 0.24, H * 0.76, 260, 80, 0.2, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+
+    // Planeta lejano con anillo.
+    const planetX = W * 0.8 + Math.sin(R.scroll * 0.0006) * 24;
+    const planetY = H * 0.3;
+    ctx.save();
+    ctx.fillStyle = 'rgba(255,154,77,0.2)';
+    ctx.beginPath(); ctx.arc(planetX, planetY, 86, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = 'rgba(255,210,150,0.35)'; ctx.lineWidth = 5;
+    ctx.beginPath(); ctx.ellipse(planetX, planetY, 130, 26, -0.28, 0, Math.PI * 2); ctx.stroke();
+    ctx.restore();
+
+    // Estrellas con parallax (las capas mas cercanas se mueven mas rapido).
+    for (let i = 0; i < 90; i++) {
+      const depth = 0.08 + (i % 5) * 0.035;
+      const span = W + 60;
+      let x = (i * 137 - R.scroll * depth) % span;
+      if (x < 0) x += span;
+      const y = (i * 67 + (i % 3) * 19) % H;
+      const size = 1 + (i % 3) * 0.6;
+      ctx.fillStyle = `rgba(220,236,255,${0.35 + (i % 4) * 0.14})`;
+      ctx.fillRect(x - 30, y, size, size);
+    }
+
+    // Pista: zona interior, lineas de carril discontinuas y guias.
+    ctx.fillStyle = 'rgba(12,18,46,0.55)';
+    ctx.fillRect(0, top, W, bottom - top);
+    ctx.save();
+    ctx.strokeStyle = 'rgba(127,215,255,0.18)';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([30, 36]);
+    ctx.lineDashOffset = -R.scroll;
+    for (let i = 1; i < RACE_LANE_FRACS.length - 1; i++) {
+      const y = H * RACE_LANE_FRACS[i];
+      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke();
+    }
+    ctx.setLineDash([]);
+    // Flechas de pista que avanzan hacia la izquierda.
+    const arrowGap = 260;
+    const arrowShift = R.scroll % arrowGap;
+    ctx.strokeStyle = 'rgba(255,211,77,0.16)';
+    ctx.lineWidth = 3;
+    for (let x = W + arrowGap - arrowShift; x > -80; x -= arrowGap) {
+      for (let i = 0; i < RACE_LANE_FRACS.length; i++) {
+        const y = H * RACE_LANE_FRACS[i] + 50;
+        if (y > bottom - 18) continue;
+        ctx.beginPath();
+        ctx.moveTo(x + 20, y - 10); ctx.lineTo(x, y); ctx.lineTo(x + 20, y + 10);
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+
+    // Balizas luminosas en los bordes superior e inferior de la pista.
+    const postGap = 190;
+    const postShift = R.scroll % postGap;
+    for (let x = postGap - postShift; x > -postGap; x -= postGap) {
+      ctx.save();
+      ctx.fillStyle = 'rgba(57,216,255,0.65)';
+      ctx.fillRect(x - 3, top - 9, 6, 14);
+      ctx.fillRect(x - 3, bottom - 5, 6, 14);
+      ctx.fillStyle = 'rgba(255,95,200,0.5)';
+      ctx.fillRect(x - 12, top - 2, 24, 3);
+      ctx.fillRect(x - 12, bottom - 1, 24, 3);
+      ctx.restore();
+    }
+    // Raíles neón.
+    ctx.save();
+    ctx.strokeStyle = '#39d8ff'; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(0, top); ctx.lineTo(W, top); ctx.stroke();
+    ctx.strokeStyle = '#ff5fc8';
+    ctx.beginPath(); ctx.moveTo(0, bottom); ctx.lineTo(W, bottom); ctx.stroke();
+    ctx.restore();
+
+    // Lineas de velocidad: mas largas y visibles cuanto mas rapida va la nave.
+    if (R.countdown <= 0 && !R.finishing) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(210,240,255,0.22)';
+      ctx.lineWidth = 2;
+      for (let i = 0; i < 18; i++) {
+        const span = W + 300;
+        let x = (i * 173 - R.scroll * (1.25 + (i % 3) * 0.25)) % span;
+        if (x < 0) x += span;
+        const y = 40 + (i * 89 + t * 20) % (H - 80);
+        const len = 24 + R.speed * 34 + (i % 4) * 10;
+        ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x - len, y); ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // Meta: bandas de cuadros mientras se cruza la linea de llegada.
+    if (R.finishing) {
+      ctx.save();
+      const band = 26;
+      for (let x = -((t * 260) % (band * 2)); x < W; x += band) {
+        const parity = Math.floor((x + t * 260) / band) % 2;
+        ctx.fillStyle = parity ? 'rgba(255,255,255,0.85)' : 'rgba(20,20,35,0.85)';
+        ctx.fillRect(x, top - 14, band, 14);
+        ctx.fillRect(x, bottom, band, 14);
+      }
+      ctx.restore();
+    }
+  }
+
+  // Fase 3: guarida del jefe con nebulosa roja, luna y restos de naves piratas.
+  function drawBossBackdrop(ctx, api) {
+    const W = api.W; const H = api.H; const t = L.t;
+    ctx.clearRect(0, 0, W, H);
+    const grad = ctx.createLinearGradient(0, 0, 0, H);
+    grad.addColorStop(0, '#12051f');
+    grad.addColorStop(0.55, '#2a0a20');
+    grad.addColorStop(1, '#12060f');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, W, H);
+
+    // Luna gigante de fondo.
+    const moonX = W * 0.78; const moonY = H * 0.34;
+    const moonGrad = ctx.createRadialGradient(moonX - 30, moonY - 30, 10, moonX, moonY, 150);
+    moonGrad.addColorStop(0, 'rgba(255,205,165,0.28)');
+    moonGrad.addColorStop(0.6, 'rgba(190,110,120,0.14)');
+    moonGrad.addColorStop(1, 'rgba(60,20,50,0)');
+    ctx.fillStyle = moonGrad;
+    ctx.beginPath(); ctx.arc(moonX, moonY, 150, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = 'rgba(255,220,190,0.08)';
+    ctx.beginPath(); ctx.arc(moonX, moonY, 95, 0, Math.PI * 2); ctx.fill();
+    for (let i = 0; i < 5; i++) {
+      ctx.beginPath();
+      ctx.arc(moonX - 50 + i * 25, moonY - 20 + (i % 2) * 38, 9 + (i % 3) * 4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Estrellas tenues.
+    ctx.fillStyle = 'rgba(255,220,235,0.45)';
+    for (let i = 0; i < 55; i++) {
+      const x = (i * 113) % W;
+      const y = (i * 71) % H;
+      ctx.fillRect(x, y, 2, 2);
+    }
+    // Brasas ascendentes.
+    for (let i = 0; i < 28; i++) {
+      const bx = (i * 149 + Math.sin(t * 0.4 + i) * 22 + W) % W;
+      const by = H - ((i * 67 + t * (14 + (i % 5) * 4)) % (H + 40)) + 20;
+      ctx.fillStyle = `rgba(255,${120 + (i % 4) * 25},70,${0.25 + (i % 3) * 0.12})`;
+      ctx.beginPath(); ctx.arc(bx, by, 1.5 + (i % 3) * 0.8, 0, Math.PI * 2); ctx.fill();
+    }
+
+    // Siluetas de restos de naves y mastiles en el borde inferior.
+    ctx.fillStyle = 'rgba(8,3,12,0.85)';
+    ctx.beginPath();
+    ctx.moveTo(0, H); ctx.lineTo(0, H - 46); ctx.lineTo(90, H - 34); ctx.lineTo(160, H - 58);
+    ctx.lineTo(220, H - 36); ctx.lineTo(300, H - 28); ctx.lineTo(360, H); ctx.closePath(); ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(W, H); ctx.lineTo(W, H - 54); ctx.lineTo(W - 110, H - 38); ctx.lineTo(W - 190, H - 66);
+    ctx.lineTo(W - 280, H - 34); ctx.lineTo(W - 340, H); ctx.closePath(); ctx.fill();
+    // Mastil inclinado.
+    ctx.strokeStyle = 'rgba(8,3,12,0.9)'; ctx.lineWidth = 6; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(118, H - 44); ctx.lineTo(146, H - 128); ctx.lineTo(184, H - 100); ctx.stroke();
+    ctx.lineWidth = 4;
+    ctx.beginPath(); ctx.moveTo(W - 150, H - 42); ctx.lineTo(W - 122, H - 132); ctx.lineTo(W - 76, H - 108); ctx.stroke();
+  }
+
+  function background(ctx, api) {
+    if (L.zone === 2) drawRaceBackdrop(ctx, api);
+    else if (L.zone === 3) drawBossBackdrop(ctx, api);
+    else drawSpaceBackdrop(ctx, api);
+  }
+
+  // --- Dibujo de la carrera ---
+  function drawRaceGate(ctx, api, h) {
+    const top = h.gapY - h.gapH / 2;
+    const bottom = h.gapY + h.gapH / 2;
+    const left = h.x - h.w / 2;
+    const y0 = 34; const y1 = api.H - 34;
+    ctx.save();
+    const sections = [[y0, top], [bottom, y1]];
+    for (const [from, to] of sections) {
+      if (to <= from) continue;
+      const g = ctx.createLinearGradient(left, 0, left + h.w, 0);
+      g.addColorStop(0, 'rgba(255,70,120,0.25)');
+      g.addColorStop(0.5, 'rgba(255,123,156,0.62)');
+      g.addColorStop(1, 'rgba(255,70,120,0.25)');
+      ctx.fillStyle = g;
+      ctx.fillRect(left, from, h.w, to - from);
+      ctx.strokeStyle = 'rgba(255,196,214,0.85)'; ctx.lineWidth = 2;
+      ctx.strokeRect(left, from, h.w, to - from);
+      // Franjas de peligro diagonales.
+      ctx.save();
+      ctx.beginPath(); ctx.rect(left, from, h.w, to - from); ctx.clip();
+      ctx.strokeStyle = 'rgba(40,8,30,0.4)'; ctx.lineWidth = 5;
+      for (let y = from - h.w; y < to + h.w; y += 18) {
+        ctx.beginPath(); ctx.moveTo(left, y); ctx.lineTo(left + h.w, y + h.w); ctx.stroke();
+      }
+      ctx.restore();
+    }
+    // Bordes luminosos que enmarcan el hueco seguro.
+    ctx.fillStyle = '#ffe1ea';
+    ctx.fillRect(left - 5, top - 3, h.w + 10, 4);
+    ctx.fillRect(left - 5, bottom - 1, h.w + 10, 4);
+    ctx.fillStyle = 'rgba(127,232,255,0.85)';
+    for (let i = 0; i < 3; i++) {
+      const cy = top + 24 + i * 22;
+      if (cy > bottom - 24) break;
+      ctx.beginPath();
+      ctx.moveTo(h.x + 7, cy - 6); ctx.lineTo(h.x - 5, cy); ctx.lineTo(h.x + 7, cy + 6);
+      ctx.strokeStyle = 'rgba(127,232,255,0.5)'; ctx.lineWidth = 2; ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawRaceHazard(ctx, api, h) {
+    if (h.kind === 'gate') { drawRaceGate(ctx, api, h); return; }
+    if (h.kind === 'rock') {
+      ctx.save(); ctx.translate(h.x, h.y); ctx.rotate(h.rot || 0);
+      ctx.strokeStyle = '#e7d2b2'; ctx.fillStyle = '#806d5c'; ctx.lineWidth = 2;
+      ctx.beginPath();
+      const spikes = 8;
+      for (let i = 0; i < spikes; i++) {
+        const ang = (i / spikes) * Math.PI * 2;
+        const rad = h.r * (0.78 + (i % 2) * 0.24);
+        const px = Math.cos(ang) * rad; const py = Math.sin(ang) * rad;
+        if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+      }
+      ctx.closePath(); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = 'rgba(50,38,30,0.5)';
+      ctx.beginPath(); ctx.arc(-h.r * 0.25, -h.r * 0.2, h.r * 0.22, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(h.r * 0.3, h.r * 0.15, h.r * 0.16, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+      return;
+    }
+    // Mina espacial destructible con pulso luminoso.
+    const pulse = 0.5 + 0.5 * Math.sin(L.t * 12 + h.phase);
+    ctx.save(); ctx.translate(h.x, h.y); ctx.rotate(h.rot || 0);
+    ctx.strokeStyle = `rgba(255,110,170,${0.45 + pulse * 0.4})`; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.arc(0, 0, h.r + 8 + pulse * 3, 0, Math.PI * 2); ctx.stroke();
+    ctx.fillStyle = '#ff5f9e';
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2;
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(a) * h.r * 0.7, Math.sin(a) * h.r * 0.7);
+      ctx.lineTo(Math.cos(a) * (h.r + 7), Math.sin(a) * (h.r + 7));
+      ctx.lineTo(Math.cos(a + 0.35) * h.r * 0.7, Math.sin(a + 0.35) * h.r * 0.7);
+      ctx.closePath(); ctx.fill();
+    }
+    ctx.fillStyle = '#7b1740'; ctx.beginPath(); ctx.arc(0, 0, h.r, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#ffd0e2'; ctx.lineWidth = 2; ctx.stroke();
+    ctx.fillStyle = pulse > 0.5 ? '#fff0f6' : '#ff8fbd';
+    ctx.beginPath(); ctx.arc(0, 0, h.r * 0.32, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+  }
+
+  function drawRaceRacer(ctx, r) {
+    ctx.save(); ctx.translate(r.x, r.y);
+    // Llama del propulsor (mira hacia la izquierda, avanza hacia la nave).
+    const flame = 7 + Math.sin(L.t * 24 + r.phase) * 3;
+    ctx.fillStyle = 'rgba(255,170,80,0.8)';
+    ctx.beginPath(); ctx.moveTo(r.r * 0.6, -5); ctx.lineTo(r.r + flame, 0); ctx.lineTo(r.r * 0.6, 5); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#ff8f6b';
+    ctx.beginPath();
+    ctx.moveTo(-r.r - 7, 0); ctx.lineTo(r.r, -r.r * 0.85); ctx.lineTo(r.r * 0.35, 0); ctx.lineTo(r.r, r.r * 0.85);
+    ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#ffd2c2'; ctx.fillRect(-2, -4, 11, 8);
+    ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.arc(-r.r * 0.42, 0, 4, 0, Math.PI * 2); ctx.stroke();
+    // Vida de la nave rival si ya recibio dano.
+    if (r.hp < r.maxHp) {
+      const w = 32;
+      ctx.fillStyle = 'rgba(15,10,25,0.8)'; ctx.fillRect(-w / 2, -r.r - 14, w, 4);
+      ctx.fillStyle = '#ffd34d'; ctx.fillRect(-w / 2, -r.r - 14, w * Math.max(0, r.hp / r.maxHp), 4);
+    }
+    ctx.restore();
+  }
+
+  function drawRace(ctx, api) {
+    const R = L.race;
+    for (const h of R.hazards) drawRaceHazard(ctx, api, h);
+    for (const r of R.racers) drawRaceRacer(ctx, r);
+
+    // Cuenta atras centrada al empezar la carrera.
+    if (R.countdown > 0 && R.active) {
+      const n = Math.max(1, Math.ceil(R.countdown - 0.2));
+      const frac = R.countdown - Math.floor(R.countdown);
+      const scale = 1 + frac * 0.25;
+      ctx.save();
+      ctx.translate(api.W / 2, api.H * 0.42);
+      ctx.scale(scale, scale);
+      ctx.textAlign = 'center';
+      ctx.font = 'bold 72px Arial';
+      ctx.fillStyle = '#7fe8ff';
+      ctx.fillText(String(Math.min(3, n)), 0, 0);
+      ctx.font = '16px Arial'; ctx.fillStyle = '#d7efff';
+      ctx.fillText('Preparate: muevete con W/A/S/D o el mouse', 0, 38);
+      ctx.restore();
+    }
+
+    if (R.active) {
+      const W = api.W;
+      const x = W - 276; const y = 22; const barW = 248; const barH = 12;
+      ctx.save();
+      ctx.textAlign = 'left';
+      ctx.font = 'bold 13px Arial'; ctx.fillStyle = '#7fe8ff';
+      ctx.fillText('FASE 2/3 · CARRERA ESPACIAL', x, y);
+      ctx.fillStyle = 'rgba(10,16,36,0.8)'; ctx.fillRect(x, y + 8, barW, barH);
+      ctx.fillStyle = '#7fe8ff';
+      ctx.fillRect(x, y + 8, barW * Math.max(0, Math.min(1, R.progress)), barH);
+      ctx.strokeStyle = '#bdefff'; ctx.lineWidth = 1; ctx.strokeRect(x, y + 8, barW, barH);
+      ctx.font = '13px Arial'; ctx.fillStyle = '#e8eefc';
+      ctx.fillText(`Meta: ${Math.floor(R.progress * 100)}%`, x, y + 40);
+      ctx.textAlign = 'right';
+      ctx.fillText(`${Math.round(300 * R.speed)} km/h`, x + barW, y + 40);
+      ctx.restore();
+    }
+  }
+
+  // Cartel central de cambio de fase / meta (se desvanece al final).
+  function drawPhaseBanner(ctx, api) {
+    if (L.bannerTimer <= 0 || !L.bannerTitle) return;
+    const fade = Math.min(1, L.bannerTimer / 0.45);
+    ctx.save();
+    ctx.globalAlpha = fade;
+    ctx.textAlign = 'center';
+    ctx.font = 'bold 28px Arial';
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(L.bannerTitle, api.W / 2, api.H * 0.31);
+    if (L.bannerSub) {
+      ctx.font = '16px Arial';
+      ctx.fillStyle = '#ffe9a6';
+      ctx.fillText(L.bannerSub, api.W / 2, api.H * 0.31 + 30);
+    }
+    ctx.restore();
+  }
+
+  // Indicador fijo de la fase del nivel (arriba a la derecha).
+  function drawPhaseTag(ctx, api) {
+    const labels = {
+      1: 'FASE 1/3 · CINTURON PIRATA',
+      2: 'FASE 2/3 · GRAN CARRERA ESPACIAL',
+      3: 'FASE 3/3 · GUARIDA DEL TITAN',
+    };
+    ctx.save();
+    ctx.textAlign = 'right';
+    ctx.font = 'bold 13px Arial';
+    ctx.fillStyle = L.zone === 3 ? 'rgba(255,190,170,0.85)' : 'rgba(127,232,255,0.85)';
+    ctx.fillText(labels[L.zone] || '', api.W - 16, 28);
+    ctx.restore();
+  }
+
   function draw(ctx, api) {
     const W = api.W; const H = api.H;
+
+    // Fase 2: solo se dibujan los elementos de la carrera y su HUD.
+    if (L.zone === 2) {
+      drawRace(ctx, api);
+      drawPhaseBanner(ctx, api);
+      return;
+    }
+    drawPhaseTag(ctx, api);
 
     for (const a of L.asteroids) {
       ctx.save(); ctx.translate(a.x, a.y); ctx.rotate(a.rot);
@@ -567,6 +1392,7 @@
     drawBoss(ctx, api);
     drawFusionFx(ctx, api);
     drawFusionBanner(ctx, api);
+    drawPhaseBanner(ctx, api);
   }
 
   // Jefe fusionado: nucleo de asteroide, casco pirata, anillo de satelites y gusanos.
@@ -727,14 +1553,20 @@
     reset,
     update,
     collisions,
+    melee,
     draw,
+    background,
     drawRobot: drawSpaceRobot,
-    // El jefe original solo aparece una vez, al alcanzar el puntaje configurado.
+    getPlayerRules,
+    // Al llegar al puntaje configurado se entra en la Fase 2 (la carrera).
+    // El jefe (Fase 3) aparece al cruzar la meta, no por puntaje.
     onScore(api) {
       const state = api.state;
-      if (L.stage === 'enemies' && !state.boss && !state.win && state.score >= api.CONFIG.BOSS_SCORE) {
-        L.stage = 'boss';
-        spawnBoss(api);
+      if (L.zone === 1 && !L.pendingRace && !state.boss && !state.win && state.score >= api.CONFIG.BOSS_SCORE) {
+        // No se cambia de fase aqui: addScore puede ejecutarse dentro de las
+        // colisiones, y enterRace vacia asteroides/satelites/gusanos/naves.
+        // El update lo procesa al inicio del siguiente frame.
+        L.pendingRace = true;
       }
     },
     nextBossPhase(api) {

@@ -18,9 +18,11 @@ Juego de naves en HTML5, sin frameworks (sin React, Node, Bun).
 ## Controles
 - `Mouse`: mueve la nave directamente con el desplazamiento del mouse (escala con la sensibilidad de movimiento). Clic en partida para fijar el mouse al canvas (Pointer Lock); `Esc` para liberarlo.
 - Movimiento direccional alternativo: `W`/`A`/`S`/`D`. Al tocar un borde, la nave reaparece en el borde opuesto.
+  - En las carreras de la Fase 2 de cada nivel no hay envolvimiento: la nave se mueve en las 4 direcciones dentro de la pista, mira hacia la meta y el disparo automático sigue activo.
 - Giro: `Espacio` (reasignable) gira 15° por toque; si se mantiene apretada, repite el giro paso a paso. `←`/`→` giran de forma continua como alternativa.
 - Disparo automático: la nave dispara sola mientras esté en partida. `E`: cambiar habilidad. `F`: activar habilidad.
 - `Clic derecho` (acción "Habilidad (rápido/mantenido)"): clic rápido cambia de habilidad; mantener activa la seleccionada.
+- Robot humanoide (rango 3): `J` puñetazo, `K` patada, `Shift izquierdo` saltar, `C` agacharse (mantener). Todas son reasignables.
 - `R`: volver al menú. Navegación del menú: `↑`/`↓`, `Enter` confirmar, `Esc` atrás.
 - Todas las acciones se pueden reasignar a una tecla o a un botón del mouse (izquierdo, medio, derecho, atrás y adelante) desde **Configuración**.
 
@@ -29,7 +31,7 @@ Juego de naves en HTML5, sin frameworks (sin React, Node, Bun).
 - **Descansar** recupera la HP de la nave al máximo.
 
 ## Configuración
-- Pantalla con una lista desplazable de todas las acciones agrupadas en **Movimiento**, **Habilidades**, **Menú** y **Ratón**.
+- Pantalla con una lista desplazable de todas las acciones agrupadas en **Movimiento**, **Habilidades**, **Robot (rango 3)**, **Menú** y **Ratón**.
 - Para reasignar: seleccionar la acción con arriba/abajo y presionar Confirmar; luego presionar la tecla o el botón del mouse deseado. `Esc` cancela la captura.
 - Si una tecla o botón ya estaba asignado a otra acción, se intercambian para evitar duplicados.
 - **Sensibilidad de movimiento**: barra ajustable con `←`/`→` o arrastrándola con clic izquierdo (rango `0.25x` a `2.50x`). Escala cuánto mueve la nave el desplazamiento del mouse.
@@ -42,47 +44,65 @@ Juego de naves en HTML5, sin frameworks (sin React, Node, Bun).
 - La nave indica su vida por color: verde (>60%), amarillo (30%-60%), rojo (<30%).
 - Daño proporcional (nave/enemigos/jefe) configurado en `index.js`.
 - Los enemigos empiezan lentos y aumentan velocidad al subir de nivel (cada 300 puntos).
-- Los puntos que dan los enemigos se reducen un 8% acumulativo por cada Nivel del HUD (cada 300 puntos): nivel 1 da el 100%, nivel 2 el 92%, nivel 3 el 84,64%, etc. Se redondea hacia abajo con un mínimo de 1 punto. Afecta tanto al puntaje como a la carga de la barra del robot.
-- Aparecen menos enemigos a la vez (límites de spawn).
-- Estructura de cada nivel: enemigos → jefe original en 2 fases → fase de fusión → jefe fusionado → victoria.
-- Nivel 1: jefe original en 2 fases. Fase 1: Barco pirata. Fase 2: Esqueleto con espada espacial montado en la luna. Al caer su fase 2 se paga su recompensa y comienza la fase de fusión.
-- Nivel 2 (Marino Espacial): enemigos animales marinos. Tiburón: embiste tras un aviso. Pez espada: embiste más rápido y más lejos que el tiburón tras un aviso más corto. Pulpo: lanza un tentáculo que agarra la nave y la ralentiza unos segundos (indicador azul alrededor de la nave y aviso en el HUD). Orca: persigue a la nave de forma continua. Pez con cañón en la espalda: esquiva las balas cercanas y dispara con su cañón. Medusas espaciales: salen muchas a la vez y explotan al tocarlas o al recibir disparos (daño en área). Adorno: una nave hundida en el fondo marino.
-- Nivel 2: jefe original en 2 fases (aparece a los 600 puntos, como el nivel 1). Fase 1: Pingüino con parche en su ojo derecho y bigote (dispara hielo y se desliza embistiendo). Fase 2: Caballito de mar con 2 cañones de agua (chorros dobles y ráfaga de burbujas). Con cada fase aparece un submarino destructible que lanza misiles apuntados. Durante el jefe siguen saliendo enemigos (tiburones, peces espada, pulpos, orcas, peces con cañón y medusas) con topes reducidos. Al caer su fase 2 se paga su recompensa y comienza la fase de fusión.
-- Fase de fusión: no termina por tiempo, sino cuando la barra Robot llega a 2000. Se muestra `FUSIÓN DE ENEMIGOS: XX%` y salen oleadas más densas (Nivel 1: hasta 7 asteroides, 3 satélites, 2 gusanos y 4 naves; Nivel 2: hasta 7 cazadores y 12 medusas). Al llenarse la barra, el Robot se transforma (1,2 s) mientras los enemigos y proyectiles restantes convergen hacia un núcleo (1,8 s) sin dar puntaje extra; después aparece el jefe fusionado con el Robot ya activo. Durante la convergencia y el jefe fusionado no salen enemigos normales.
+- Los puntos que dan los enemigos se reducen un 8% acumulativo por cada Nivel del HUD (cada 300 puntos): nivel 1 da el 100%, nivel 2 el 92%, nivel 3 el 84,64%, etc. Se redondea hacia abajo con un mínimo de 1 punto. Afecta tanto al puntaje como a la carga de la barra de rango (barra del robot).
+- Hay más enemigos que antes en todas las fases (topes y cadencias aumentados); el Nivel 2 es más denso que el Nivel 1.
+- Estructura de cada nivel: **Fase 1** (escenario de combate actual) → **Fase 2** (carrera de esquiva con escenario nuevo) → **Fase 3** (guarida del jefe: jefe original en 2 formas → fase de fusión → jefe fusionado → victoria). Cada fase cambia el fondo del escenario dentro del mismo nivel y muestra un cartel con su nombre.
+- **Nivel 1, Pirata Espacial:**
+  - Fase 1: espacio pirata con asteroides, satélites, gusanos y naves enemigas (hasta 9 asteroides, 4 satélites, 2 gusanos y 5 naves a la vez).
+  - Fase 2 (al llegar a 600 puntos): **Gran Carrera Espacial**. La nave avanza automáticamente cada vez más rápido por un circuito con parallax; se mueve arriba/abajo/izquierda/derecha, dispara automáticamente y debe esquivar puertas de energía con hueco, rocas y minas que suben y bajan, además de naves rivales que disparan y pueden destruirse. Se muestra el progreso de meta, la velocidad y una cuenta atrás inicial. Al cruzar la meta empieza la Fase 3.
+  - Fase 3: guarida del jefe con fondo de nebulosa roja. Forma 1: Barco Pirata. Forma 2: Esqueleto con espada espacial montado en la luna. Durante el jefe salen escoltas (hasta 4 asteroides, 1 satélite y 2 naves). Al caer su forma 2 se paga su recompensa y comienza la fase de fusión.
+- **Nivel 2, Marino Espacial:**
+  - Fase 1: arrecife marino con tiburones, peces espada, pulpos, orcas, peces con cañón, medusas y el pecio decorativo. Tiburón: embiste tras un aviso. Pez espada: embiste más rápido y más lejos tras un aviso más corto. Pulpo: lanza un tentáculo que agarra y ralentiza la nave (indicador azul y aviso en el HUD). Orca: persigue de forma continua. Pez con cañón: esquiva balas cercanas y contraataca. Medusas: salen muchas a la vez y explotan al tocarlas o recibir disparos (daño en área). Topes aumentados: hasta 9 cazadores y 16 medusas.
+  - Fase 2 (al llegar a 600 puntos): **Corriente Abisal**. Carrera submarina por un cañón con corales, fuentes termales y flechas de corriente; la corriente empuja la nave hacia arriba o abajo cambiando de sentido. Hay arrecifes con hueco deslizante, erizos oscilantes, medusas que suben y bajan (destructibles) y morenas rivales que disparan. El indicador `Corriente ↑/↓` muestra el empuje actual. Al cruzar la meta empieza la Fase 3.
+  - Fase 3: fosa del Leviatán con fondo de huesos gigantes y plancton luminoso. Forma 1: Pingüino con parche en su ojo derecho y bigote (dispara hielo y se desliza embistiendo). Forma 2: Caballito de mar con 2 cañones de agua (chorros dobles y ráfaga de burbujas). Con cada forma aparece un submarino destructible que lanza misiles apuntados. Durante el jefe siguen saliendo enemigos (hasta 5 cazadores y 7 medusas). Al caer su forma 2 se paga su recompensa y comienza la fase de fusión.
+- Fase de fusión: no termina por tiempo, sino cuando la barra de rango (barra del robot) llega a 8000. Se muestra `FUSIÓN DE ENEMIGOS: XX%` y salen oleadas más densas (Nivel 1: hasta 12 asteroides, 6 satélites, 3 gusanos y 7 naves; Nivel 2: hasta 10 cazadores y 20 medusas). Al llenarse la barra se desencadena la fusión (y el rango 3 de robot humanoide): los enemigos y proyectiles restantes convergen hacia un núcleo (1,8 s) sin dar puntaje extra; después aparece el jefe fusionado. Durante la convergencia y el jefe fusionado no salen enemigos normales. Como la barra también es la defensa de los rangos, recibir golpes durante la fusión puede vaciarla y retrasar la convergencia hasta volver a llenarla.
 - Nivel 1, jefe fusionado: **Titán Pirata Fusionado** (2600 de vida, 500 puntos). Ataca con anillos de proyectiles rocosos, andanadas de cañón apuntadas y látigos espirales.
 - Nivel 2, jefe fusionado: **Leviatán Marino Fusionado** (2800 de vida, 600 puntos). Ataca con anillos de burbujas, cañones de agua, misiles y tentáculos abisales.
 - Jefes con habilidades: todos los jefes (originales y fusionados, en ambos niveles) activan cada cierto tiempo un poder al azar durante ~4.5 s: Escudo (bloquea disparos), Velocidad (×1.5 en movimiento y cadencia), Disparos (más proyectiles), Nave ×3 (dos clones que también disparan) o Salud (cura ~15% si está por debajo del 70%). La habilidad activa y su tiempo se muestran bajo la barra del jefe.
 - Los asteroides se parten en fragmentos más pequeños al ser destruidos.
 - Partículas de explosión al destruir asteroides.
 
-## Robot (una vez por partida)
-- La barra **Robot** del HUD empieza vacía y se llena al destruir enemigos con los puntos que conceden, hasta un límite fijo de 2000. La fase de fusión posterior al jefe original usa esta misma barra como medidor: al llenarse a 2000 se desencadena la convergencia y la aparición del jefe fusionado.
-- Al llenarse se reproduce una animación de transformación de 1,2 s (sin bloquear el movimiento ni el disparo). Después la nave se convierte en robot durante 30 s.
-- Mientras es robot: +10% de daño (las balas pasan de 20 a 22, incluidas las escoltas de Nave ×3) y −4% de velocidad de movimiento, tanto con teclado como con mouse. El giro, la cadencia de disparo y el radio de colisión no cambian.
-- El aspecto depende del nivel elegido: robot espacial en el Nivel 1 y robot marino en el Nivel 2. El color del robot indica la vida (verde, amarillo o rojo).
-- Al agotarse el tiempo vuelve la nave normal y la barra queda como **Robot: usado** hasta la siguiente partida. Los tiempos se pausan mientras la nave está explotando.
-- La barra muestra la carga (`Robot: 1240/2000`), la transformación (`Robot: transformando...`), el tiempo restante (`Robot: 27.4s`) o el estado usado.
+## Rangos (barra de rango)
+- La barra de rango del HUD es la misma barra de **0 a 8000** de siempre: empieza vacía y se llena al destruir enemigos. Cada punto concedido al puntaje suma **×4** a la barra (así se llena pese a la reducción acumulativa del 8 % del puntaje). La fase de fusión posterior al jefe original usa esta misma barra como medidor: al llenarse a 8000 se desencadena la convergencia y la aparición del jefe fusionado.
+- Los rangos suben automáticamente, de uno en uno, con su propia animación de transformación (1 s) y sin bloquear el movimiento ni el disparo:
+  - **Rango 0 - Nave:** nave normal.
+  - **Rango 1 - Escudo** (200 puntos y 800 de barra): aro de escudo cian; la barra absorbe el daño recibido.
+  - **Rango 2 - Cañón** (400 puntos y 1600 de barra): la nave dispara doble automáticamente (dos proyectiles); combinado con el poder `Disparos` dispara tres.
+  - **Rango 3 - Robot humanoide** (barra llena a 8000): la nave se convierte en un robot humanoide animado (espacial en el Nivel 1, marino en el Nivel 2) y conserva el disparo automático doble. El robot puede:
+    - **Puñetazo** (`J`, reasignable): golpe en arco corto (alcance 58 px, 35 de daño, recarga 0,32 s).
+    - **Patada** (`K`, reasignable): golpe más largo y ancho (alcance 76 px, 60 de daño, recarga 0,6 s).
+    - **Saltar** (`Shift izquierdo`, reasignable): salto de 0,55 s (recarga 0,9 s); mientras está en el aire no recibe daño y no parpadea.
+    - **Agacharse** (mantener `C`, reasignable): reduce el radio de colisión de 18 a 11 y la velocidad al 45 %.
+- **La barra es defensa:** en los rangos 1 a 3, cada golpe recibido descuenta de la barra `daño × 10` en lugar de la vida. El poder `Escudo` sigue bloqueando el golpe por completo. Si un golpe deja la barra en 0, no quita vida: se pierde el rango (vuelve la nave base, con animación de rotura) y la barra queda vacía; hay que volver a llenarla y cumplir los umbrales de puntaje para recuperar los rangos. El rango y la barra se conservan al reaparecer y se reinician al empezar una partida o cambiar de nivel.
+- El HUD muestra `Rango: <nombre> <carga>/8000`, las marcas de 800 y 1600, el aviso `Rango: transformando a ...` y `¡Rango perdido!`; con el robot activo aparece una pista con sus teclas.
+
+## Poder Robot
+- El antiguo robot automático ahora es un poder que cae como bolita (icono de robot cian/blanco, etiqueta `RB`) con 8 % de probabilidad. Se guarda en un casillero de habilidad como los demás y se activa con `F` (o el gesto de habilidad).
+- Al activarlo se reproduce la animación de ensamblaje de 1,2 s y después la nave se transforma en el robot del nivel activo (espacial en el Nivel 1, marino en el Nivel 2) durante 30 s.
+- Mientras es robot: +10 % de daño (las balas pasan de 20 a 22, incluidas las escoltas de Nave ×3 y los golpes del robot humanoide) y −4 % de velocidad de movimiento, tanto con teclado como con mouse. El giro, la cadencia de disparo y el radio de colisión no cambian. El color del robot indica la vida (verde, amarillo o rojo).
+- El tiempo restante se muestra en el marco del juego, como los demás poderes temporales. Los tiempos se pausan mientras la nave está explotando. Si el rango 3 (robot humanoide) está activo, se ve el humanoide y se conservan las bonificaciones del poder mientras dure.
 
 ## Poderes (caen en bolitas, se activan al tocar)
 - Definidos en `powers.js` (archivo separado).
-- Cada poder tiene forma, color y palpitación propias: cruz verde (salud), escudo cian (escudo), doble proyectil ámbar (disparos), rayo magenta (velocidad), tres naves violetas (Nave ×3) y tres carriles verde menta (Ruta Segura). El mismo icono se muestra en los slots de habilidad.
-- Probabilidad al soltar un poder: salud 10%, escudo 25%, disparos 15%, velocidad 15%, nave ×3 15%, ruta segura 20%.
+- Cada poder tiene forma, color y palpitación propias: cruz verde (salud), escudo cian (escudo), doble proyectil ámbar (disparos), rayo magenta (velocidad), tres naves violetas (Nave ×3), tres carriles verde menta (Ruta Segura) y robot cian/blanco (Robot). El mismo icono se muestra en los slots de habilidad.
+- Probabilidad al soltar un poder: salud 8%, escudo 20%, disparos 14%, velocidad 14%, nave ×3 14%, ruta segura 22%, robot 8%.
 - `Salud`: recupera HP.
 - `Escudo`: invulnerabilidad temporal.
 - `Disparos`: disparo doble temporal.
 - `Velocidad`: aumenta la velocidad temporal.
 - `Nave ×3`: poder temporal (8 s); aparecen dos naves escolta que siguen el apuntado y disparan junto a la nave principal. Solo la nave principal recibe daño. Se combina con `Disparos` (cada nave dispara doble).
 - `Ruta Segura`: poder temporal (8 s); dibuja en rojo punteado la trayectoria futura (~1.6 s) de cada bala enemiga y resalta en verde los carriles verticales por donde no pasan disparos cerca de la altura de la nave. El carril seguro más cercano se marca más fuerte, con una guía y una flecha hacia dónde moverse.
+- `Robot`: poder temporal (30 s) que transforma la nave en el robot del nivel con la animación de ensamblaje (ver **Poder Robot**).
 
 ## Indicador de habilidades (marco del juego)
-- El tiempo restante de `Escudo`, `Disparos`, `Velocidad`, `Nave ×3` y `Ruta Segura` se muestra en el marco del canvas, sin textos dentro del área de juego.
+- El tiempo restante de `Escudo`, `Disparos`, `Velocidad`, `Nave ×3`, `Ruta Segura` y `Robot` se muestra en el marco del canvas, sin textos dentro del área de juego.
 - Al activarse una habilidad, la punta inferior izquierda se enciende como una mecha y avanza por abajo, derecha y arriba hasta la esquina superior izquierda.
 - El color cambia con el tiempo restante: verde (>60%), amarillo (30%-60%) y rojo (<30%).
 - Si hay varias habilidades temporales activas, el marco muestra la que acaba primero. `Salud` es instantánea y no usa el marco.
 
 ## Obstáculos / enemigos
-- Nivel 1: asteroides, satélites, gusanos espaciales, otras naves enemigas, jefe original (barco pirata y esqueleto lunar) y jefe fusionado Titán Pirata Fusionado.
-- Nivel 2: tiburones, peces espada, pulpos, orcas, peces con cañón, medusas, submarino, jefe original (pingüino y caballito de mar) y jefe fusionado Leviatán Marino Fusionado. El fondo cambia a un tema marino espacial.
+- Nivel 1: asteroides, satélites, gusanos espaciales, otras naves enemigas; en la Fase 2 puertas de energía, rocas y minas oscilantes y naves rivales; en la Fase 3 jefe original (barco pirata y esqueleto lunar), jefe fusionado Titán Pirata Fusionado y escoltas.
+- Nivel 2: tiburones, peces espada, pulpos, orcas, peces con cañón, medusas y submarino; en la Fase 2 arrecifes con hueco, erizos oscilantes, medusas y morenas rivales; en la Fase 3 jefe original (pingüino y caballito de mar), jefe fusionado Leviatán Marino Fusionado y escoltas. Los fondos cambian según la fase: arrecife, cañón abisal y fosa del Leviatán.
 
 ## Puntaje y comportamiento
 - Satélites: movimiento lineal, pero cada 300 puntos deben ir más rápido.
@@ -91,6 +111,7 @@ Juego de naves en HTML5, sin frameworks (sin React, Node, Bun).
 - Asteroide chico: 10 puntos.
 - Gusanos espaciales: ondulan de esquina a esquina, de diferentes colores. 10 puntos.
 - Otras naves enemigas: pueden disparar daño. 5 puntos.
-- Nivel 1: jefe original 200 puntos (al caer su fase 2, al iniciar la fusión) y jefe fusionado Titán Pirata Fusionado 500 puntos.
-- Nivel 2: tiburón 15 puntos, pez espada 25 puntos, pulpo 15 puntos, orca 20 puntos, pez con cañón 20 puntos, medusa 5 puntos y submarino 40 puntos. Jefe pingüino 250 puntos y caballito de mar 300 puntos (al caer su fase 2, al iniciar la fusión); jefe fusionado Leviatán Marino Fusionado 600 puntos.
+- Nivel 1: jefe original 200 puntos (al caer su forma 2, al iniciar la fusión) y jefe fusionado Titán Pirata Fusionado 500 puntos.
+- Nivel 2: tiburón 15 puntos, pez espada 25 puntos, pulpo 15 puntos, orca 20 puntos, pez con cañón 20 puntos, medusa 5 puntos y submarino 40 puntos. Jefe pingüino 250 puntos y caballito de mar 300 puntos (al caer su forma 2, al iniciar la fusión); jefe fusionado Leviatán Marino Fusionado 600 puntos.
+- En las carreras de la Fase 2: naves rivales del Nivel 1 y morenas del Nivel 2 dan 5 y 10 puntos respectivamente; las medusas de la Corriente Abisal dan 5 puntos. Los obstáculos fijos no dan puntos.
 - Todos esos valores son la base en el Nivel 1 del HUD; a partir de ahí se aplica la reducción acumulativa del 8% por nivel indicada en las reglas.
