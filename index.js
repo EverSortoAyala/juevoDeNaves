@@ -30,6 +30,7 @@
     RANK_CANNON_CHARGE: 1600,         // carga de barra equivalente a 400 pts
     RANK_DEFENSE_MUL: 10,             // puntos de barra absorbidos por punto de dano
     RANK_TRANSFORM_TIME: 1.0,         // animacion de subida de rango
+    RANK_BREAK_TIME: 0.7,             // animacion al perder el rango
     // Poder "Robot" (el robot temporal de siempre).
     ROBOT_DURATION: 30,
     ROBOT_TRANSFORM_TIME: 1.2,
@@ -477,6 +478,8 @@
       rankTransformTimer: 0,        // animacion de subida de rango
       rankTransformFrom: 0,
       rankTransformTo: 0,
+      rankBreakTimer: 0,            // animacion al perder el rango
+      rankBreakFrom: 0,
       // Poder Robot temporal (lo marca GamePowers; aqui solo su animacion).
       robotPowerWasActive: false,
       robotPowerTransformTimer: 0,
@@ -627,7 +630,15 @@
 
   // Pointer Lock: confina el mouse al canvas (sale con Esc, comportamiento nativo del navegador).
   function lockMouse() {
-    if (canvas.requestPointerLock) canvas.requestPointerLock();
+    if (!canvas.requestPointerLock || !document.hasFocus()) return;
+    try {
+      // Los navegadores modernos devuelven una promesa que se rechaza si el
+      // documento no tiene foco; se ignora para no dejar errores sin capturar.
+      const request = canvas.requestPointerLock();
+      if (request && typeof request.catch === 'function') request.catch(() => {});
+    } catch (_) {
+      // Navegadores antiguos pueden lanzar de forma síncrona.
+    }
   }
   document.addEventListener('pointerlockchange', () => {
     state.mouse.locked = document.pointerLockElement === canvas;
@@ -979,7 +990,7 @@
     if (def && def.onScore) def.onScore(api);
   }
 
-  // Limpia el estado corporal del robot humanoide (al morir).
+  // Limpia el estado corporal del robot humanoide (al perder el rango o morir).
   function resetHumanoidState(p) {
     if (!p) return;
     p.crouching = false;
@@ -1015,11 +1026,24 @@
     // El efecto del rango queda activo de inmediato; la animacion es visual.
     p.rank = toRank;
     resetHumanoidState(p);
+    p.rankBreakTimer = 0;
     spawnParticleBurst(p.x, p.y, toRank === 1 ? '#35c8ff' : (toRank === 2 ? '#ffc233' : '#a970ff'), 16);
   }
 
-  // Los rangos son permanentes durante la partida: la barra puede vaciarse,
-  // pero el rango alcanzado no se pierde al morir ni al quedarse sin carga.
+  // La barra llego a 0: se pierde el rango, vuelve la nave base y la barra
+  // queda vacia para volver a llenarse con puntos.
+  function breakRank(p) {
+    if (!p || p.rank <= 0) return;
+    const lost = p.rank;
+    p.rank = 0;
+    p.robotCharge = 0;
+    p.rankBreakFrom = lost;
+    p.rankBreakTimer = CONFIG.RANK_BREAK_TIME;
+    resetHumanoidState(p);
+    spawnParticleBurst(p.x, p.y, lost === 1 ? '#35c8ff' : (lost === 2 ? '#ffc233' : '#a970ff'), 26);
+    spawnParticleBurst(p.x, p.y, '#ffffff', 12);
+  }
+
   // El poder Robot esta activo solo despues de terminar su animacion.
   function isRobotActive() {
     const p = state.player;
@@ -1042,6 +1066,7 @@
         checkRankUp(p);
       }
     }
+    if (p.rankBreakTimer > 0) p.rankBreakTimer = Math.max(0, p.rankBreakTimer - dt);
 
     // Poder Robot temporal: detecta cuando empieza y cuando termina.
     const effects = (window.GamePowers && window.GamePowers.getModifiers().effects) || {};
@@ -1283,13 +1308,13 @@
     if (p.rank === 3 && p.jumpTimer > 0) { spawnParticleBurst(p.x, p.y, '#bfe9ff', 6); return; }
     // Agachado: el robot encaja el golpe y reduce el daño recibido un 40 %.
     const guardMul = (p.rank === 3 && p.crouching) ? CONFIG.ROBOT_CROUCH_DMG_MUL : 1;
-    // Rangos 1-3: la barra absorbe el daño antes que el HP mientras tenga carga.
-    // Si llega a 0 no se pierde el rango; los siguientes golpes van al HP.
+    // Rangos 1-3: la barra absorbe el daño antes que el HP.
     if (p.rank >= 1 && p.robotCharge > 0) {
       const absorbed = Math.max(1, Math.round(amount * CONFIG.RANK_DEFENSE_MUL * guardMul));
       p.robotCharge = Math.max(0, p.robotCharge - absorbed);
       const hitColor = p.rank === 1 ? '#66cfff' : (p.rank === 2 ? '#ffc233' : '#9fe8ff');
       spawnParticleBurst(p.x, p.y, hitColor, 12);
+      if (p.robotCharge <= 0) breakRank(p);
       return;
     }
     const hpDmg = Math.max(1, Math.round(amount * guardMul));
@@ -1332,10 +1357,15 @@
       range: Math.hypot(W, H) * 1.1, arc: LASER_ARC, dmg,
       knockback: 0, finisher: false,
     };
-    if (state.boss && meleeHits(strike, state.boss.x, state.boss.y, state.boss.r)) {
+    const boss = state.boss;
+    if (boss && meleeHits(strike, boss.x, boss.y, boss.r)) {
       const bossDmg = Math.max(1, Math.round(dmg * LASER_BOSS_DMG_MUL));
-      damageBoss(bossDmg, state.boss.x, state.boss.y);
-      spawnDamageText(state.boss.x, state.boss.y - state.boss.r * 0.4, bossDmg, { color: '#ffb3c2' });
+      // Guardar la posicion antes de dañar: si el jefe muere, state.boss pasa a null.
+      const hitX = boss.x, hitY = boss.y, hitR = boss.r;
+      const result = damageBoss(bossDmg, hitX, hitY);
+      if (!result.blocked) {
+        spawnDamageText(hitX, hitY - hitR * 0.4, bossDmg, { color: '#ffb3c2' });
+      }
     }
     const def = state.currentLevelDef;
     if (def && typeof def.melee === 'function') def.melee(api, strike);
@@ -1458,14 +1488,19 @@
     let hits = 0;
     // El jefe es generico del motor: se golpea aqui con la misma logica que las balas.
     // El cuerpo a cuerpo pega menos a los jefes para no facilitar demasiado sus batallas.
-    if (state.boss && meleeHits(strike, state.boss.x, state.boss.y, state.boss.r)) {
+    const boss = state.boss;
+    if (boss && meleeHits(strike, boss.x, boss.y, boss.r)) {
       const bossDmg = Math.max(1, Math.round(dmg * CONFIG.MELEE_BOSS_DMG_MUL));
-      const hitX = state.boss.x - Math.cos(strike.angle) * state.boss.r * 0.6;
-      const hitY = state.boss.y - Math.sin(strike.angle) * state.boss.r * 0.6;
-      damageBoss(bossDmg, hitX, hitY);
-      spawnDamageText(state.boss.x, state.boss.y - state.boss.r * 0.4, bossDmg, {
-        color: isFinisher ? '#ffd34d' : '#ffe9a6', finisher: isFinisher,
-      });
+      const hitX = boss.x - Math.cos(strike.angle) * boss.r * 0.6;
+      const hitY = boss.y - Math.sin(strike.angle) * boss.r * 0.6;
+      // Guardar la posicion antes de dañar: si el jefe muere, state.boss pasa a null.
+      const textX = boss.x, textY = boss.y, textR = boss.r;
+      const result = damageBoss(bossDmg, hitX, hitY);
+      if (!result.blocked) {
+        spawnDamageText(textX, textY - textR * 0.4, bossDmg, {
+          color: isFinisher ? '#ffd34d' : '#ffe9a6', finisher: isFinisher,
+        });
+      }
       hits++;
     }
     // Enemigos propios de cada nivel: devuelven cuantos alcanzaron.
@@ -1645,14 +1680,15 @@
   // Daño generico al jefe (lo usan las balas y los golpes cuerpo a cuerpo).
   function damageBoss(amount, hitX, hitY) {
     const boss = state.boss;
-    if (!boss) return;
+    if (!boss) return { blocked: false, dealt: 0, killed: false };
     if (bossAbilityActive(boss, 'escudo')) {
       // El escudo del jefe bloquea el golpe sin bajarle vida.
       spawnParticleBurst(hitX, hitY, '#66cfff', 6);
-      return;
+      return { blocked: true, dealt: 0, killed: false };
     }
     boss.hp -= amount;
     spawnParticleBurst(hitX, hitY, '#ffd0d0', 4);
+    let killed = false;
     if (boss.hp <= 0) {
       const def = state.currentLevelDef;
       spawnParticleBurst(boss.x, boss.y, '#ffcc66', 40);
@@ -1664,9 +1700,11 @@
         spawnParticleBurst(boss.x, boss.y, '#ff6666', 60);
         state.boss = null;
         state.win = true;
+        killed = true;
         addScore(boss.score || 0);
       }
     }
+    return { blocked: false, dealt: amount, killed };
   }
 
   function handleCollisions() {
@@ -2046,6 +2084,29 @@
     ctx.restore();
   }
 
+  // Rotura del rango al vaciarse la barra: onda y fragmentos que se alejan.
+  function drawRankBreakFx(p) {
+    if (!(p.rankBreakTimer > 0)) return;
+    const total = CONFIG.RANK_BREAK_TIME;
+    const progress = clamp(1 - p.rankBreakTimer / total, 0, 1);
+    const baseR = p.baseR || 18;
+    const color = p.rankBreakFrom === 1 ? '#35c8ff' : (p.rankBreakFrom === 2 ? '#ffc233' : '#a970ff');
+    ctx.save();
+    ctx.translate(p.x, p.y);
+    ctx.globalAlpha = 1 - progress;
+    ctx.strokeStyle = color; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.arc(0, 0, baseR + 12 + progress * 36, 0, Math.PI * 2); ctx.stroke();
+    ctx.fillStyle = '#ffffff';
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2 + progress * 1.5;
+      const d = baseR + 10 + progress * 30;
+      ctx.save(); ctx.translate(Math.cos(a) * d, Math.sin(a) * d); ctx.rotate(a);
+      ctx.fillRect(-3, -2, 6, 4);
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
   function drawPlayer() {
     const p = state.player;
     if (!p || p.exploding > 0) return;
@@ -2085,9 +2146,10 @@
       if (p.rank === 2) drawShipCannon(p, baseR);
     }
 
-    // Animaciones de transformacion (rango o poder Robot).
+    // Animaciones de transformacion (rango o poder Robot) y rotura de rango.
     if (p.rankTransformTimer > 0) drawRankTransformFx(p);
     else if (p.robotPowerTransformTimer > 0 && !humanoid) drawRobotPowerTransformFx(p);
+    drawRankBreakFx(p);
 
     // Indicador visual de ralentizacion (agarre del pulpo).
     if (p.slowTimer > 0) {
@@ -2440,25 +2502,28 @@
     const charge = Math.min(CONFIG.ROBOT_CHARGE_MAX, Math.max(0, p.robotCharge || 0));
     const ratio = clamp(charge / CONFIG.ROBOT_CHARGE_MAX, 0, 1);
     const transforming = p.rankTransformTimer > 0;
+    const breaking = p.rankBreakTimer > 0;
     const rank = clamp(Math.floor(p.rank || 0), 0, 3);
     const color = RANK_COLORS[rank];
     let label = `Rango: ${RANK_NAMES[rank]} ${Math.floor(charge)}/${CONFIG.ROBOT_CHARGE_MAX}`;
     if (transforming) {
       const to = clamp(Math.floor(p.rankTransformTo || rank), 0, 3);
       label = `Rango: transformando a ${RANK_NAMES[to]}...`;
+    } else if (breaking) {
+      label = '¡Rango perdido!';
     }
 
     ctx.save();
     ctx.font = '14px Arial'; ctx.textAlign = 'left';
-    ctx.fillStyle = transforming ? '#ffd34d' : '#e8eefc';
+    ctx.fillStyle = transforming ? '#ffd34d' : (breaking ? '#ff8a8a' : '#e8eefc');
     ctx.fillText(label, x, y - 6);
     // Fondo, relleno y marcas de los umbrales de escudo y canon.
     ctx.fillStyle = '#141c28'; ctx.fillRect(x, y, barW, barH);
-    ctx.fillStyle = color;
+    ctx.fillStyle = breaking ? '#ff8a8a' : color;
     if (transforming) ctx.globalAlpha = 0.55 + 0.45 * (0.5 + 0.5 * Math.sin(performance.now() / 1000 * 12));
     if (ratio > 0) ctx.fillRect(x, y, barW * ratio, barH);
     ctx.globalAlpha = 1;
-    ctx.strokeStyle = transforming ? '#ffd34d' : '#5a6a80';
+    ctx.strokeStyle = transforming ? '#ffd34d' : (breaking ? '#ff8a8a' : '#5a6a80');
     ctx.lineWidth = 1;
     ctx.strokeRect(x, y, barW, barH);
     ctx.fillStyle = 'rgba(255,255,255,0.55)';
@@ -2466,7 +2531,7 @@
       const tx = x + barW * clamp(tick / CONFIG.ROBOT_CHARGE_MAX, 0, 1);
       ctx.fillRect(tx, y, 1, barH);
     }
-    // Aviso de barra baja (sin defensa de rango).
+    // Aviso de barra baja (defensa a punto de romperse).
     if (rank >= 1 && charge > 0 && charge < 1200) {
       ctx.globalAlpha = 0.4 + 0.4 * Math.sin(performance.now() / 1000 * 14);
       ctx.strokeStyle = '#ff8a8a'; ctx.lineWidth = 2;
