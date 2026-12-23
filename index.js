@@ -16,6 +16,11 @@
     PLAYER_BULLET_SPEED: 520,
     PLAYER_BULLET_DMG: 20,
     PLAYER_INVULN_TIME: 2.0,
+    // Gracia tras recibir un golpe: evita que varios impactos del mismo
+    // instante (grupos de medusas, proyectiles juntos) se acumulen de golpe.
+    PLAYER_HIT_GRACE: 0.28,
+    // Recarga del dano por contacto con el jefe (evita dano en cada frame).
+    BOSS_CONTACT_COOLDOWN: 0.9,
     BOSS_SCORE: 600,
     SATELLITE_BASE_SPEED: 70,
     SATELLITE_SPEED_STEP: 20,
@@ -83,8 +88,8 @@
     HITSTOP_FINISHER: 0.07,
     SHAKE_HIT: 2.5,
     SHAKE_FINISHER: 6.5,
-    JUMP_TIME: 0.55,
-    JUMP_CD: 0.9,
+    JUMP_TIME: 0.50,
+    JUMP_CD: 1.05,
     JUMP_HEIGHT: 26,
     ROBOT_CROUCH_R: 11,               // radio de colision agachado
     ROBOT_CROUCH_SPEED_MUL: 0.45,
@@ -272,6 +277,7 @@
     levelSpeedBonus: 0,
     currentLevel: 1,
     laserTick: 0, // temporizador del daño por tick del poder Láser
+    bossContactCd: 0, // recarga del daño por contacto con el jefe
   };
 
   const rand = (min, max) => Math.random() * (max - min) + min;
@@ -464,6 +470,7 @@
       maxHp: CONFIG.PLAYER_MAX_HP,
       fireCooldown: 0,
       invuln: 0,
+      hitGrace: 0,                  // gracia tras recibir un golpe (evita rafagas)
       blink: 0,
       exploding: 0,
       angle: 0,
@@ -518,6 +525,7 @@
     state.lastTime = 0;
     state.levelSpeedBonus = 0;
     state.laserTick = 0;
+    state.bossContactCd = 0;
     // Cada nivel inicializa su propio estado (enemigos, jefe, temporizadores).
     state.currentLevelDef = getLevelDef(state.currentLevel);
     if (state.currentLevelDef && state.currentLevelDef.reset) state.currentLevelDef.reset(api);
@@ -606,7 +614,7 @@
 
     if (e.repeat) return;
     const action = actionForToken(code) || (code === 'Backspace' ? 'menuBack' : null);
-    // En partida, las teclas 1-7 eligen el casillero directamente (si no tienen
+    // En partida, las teclas 1-8 eligen el casillero directamente (si no tienen
     // otra asignación en Configuración). E / clic siguen recorriendo.
     if (!action && state.screen === 'playing') {
       const slotIndex = abilitySlotFromCode(code);
@@ -630,7 +638,15 @@
 
   // Pointer Lock: confina el mouse al canvas (sale con Esc, comportamiento nativo del navegador).
   function lockMouse() {
-    if (canvas.requestPointerLock) canvas.requestPointerLock();
+    if (!canvas.requestPointerLock || !document.hasFocus()) return;
+    try {
+      // Los navegadores modernos devuelven una promesa que se rechaza si el
+      // documento no tiene foco; se ignora para no dejar errores sin capturar.
+      const request = canvas.requestPointerLock();
+      if (request && typeof request.catch === 'function') request.catch(() => {});
+    } catch (_) {
+      // Navegadores antiguos pueden lanzar de forma síncrona.
+    }
   }
   document.addEventListener('pointerlockchange', () => {
     state.mouse.locked = document.pointerLockElement === canvas;
@@ -797,7 +813,7 @@
     p.selectedAbility = (((p.selectedAbility + step) % len) + len) % len;
   }
 
-  // Elige un casillero de habilidad por índice (0-6).
+  // Elige un casillero de habilidad por índice (0-7).
   function selectAbilityByIndex(index) {
     const p = state.player;
     if (!p || !p.abilities.length) return;
@@ -805,9 +821,9 @@
     p.selectedAbility = index;
   }
 
-  // Teclas numéricas 1-7 (fila superior o teclado numérico) -> índice de casillero.
+  // Teclas numéricas 1-8 (fila superior o teclado numérico) -> índice de casillero.
   function abilitySlotFromCode(code) {
-    const match = /^(?:Digit|Numpad)([1-7])$/.exec(code || '');
+    const match = /^(?:Digit|Numpad)([1-8])$/.exec(code || '');
     return match ? Number(match[1]) - 1 : -1;
   }
 
@@ -920,7 +936,7 @@
   }
 
   // --- Habilidades (slots) ---
-  // Hay 7 casilleros fijos, uno por tipo de poder (ver ABILITY_SLOTS).
+  // Hay 8 casilleros fijos, uno por tipo de poder (ver ABILITY_SLOTS).
   // Cada casillero guarda hasta 3 copias del mismo poder; se activan una por una.
   function addAbilityToSlot(ability) {
     const p = state.player;
@@ -1081,7 +1097,8 @@
       }
     }
 
-    // Acciones del robot humanoide (solo con el rango 3 activo).
+    // Gracias de impacto y acciones del robot humanoide (solo con rango 3 activo).
+    p.hitGrace = Math.max(0, (p.hitGrace || 0) - dt);
     p.punchCd = Math.max(0, p.punchCd - dt);
     p.kickCd = Math.max(0, p.kickCd - dt);
     p.jumpCd = Math.max(0, p.jumpCd - dt);
@@ -1155,8 +1172,9 @@
   function isPlayerShielded() {
     const p = state.player;
     const mods = window.GamePowers ? window.GamePowers.getModifiers() : null;
-    // El escudo de poder o cualquier rango con barra protegen del agarre del pulpo.
-    return !!((mods && mods.shieldActive) || (p && p.rank >= 1 && p.robotCharge > 0));
+    // El agarre del pulpo solo lo bloquean el escudo de poder o el robot
+    // humanoide (rango 3) con barra: los rangos 1-2 ya pueden ser agarrados.
+    return !!((mods && mods.shieldActive) || (p && p.rank === 3 && p.robotCharge > 0));
   }
 
   // --- Habilidades de los jefes (mismos poderes que el jugador) ---
@@ -1256,14 +1274,20 @@
     });
   }
 
-  // Patron de disparo: el canon del rango 2 dispara doble por si solo; con el
-  // poder Disparos suma un tercer proyectil al centro.
-  function fireShipVolley(x, y, angle, nose, doubleShot, cannonShot) {
-    if (doubleShot && cannonShot) {
+  // Proyectiles de la nave principal (1, 2 o 3): 1 base + 1 por el canon del
+  // rango 2 (se conserva en rango 3) + 1 por el poder Disparos. El tope de 3
+  // mantiene util a Disparos tambien en rango 3 (antes no sumaba nada).
+  function mainShipShotCount(rank, doubleShotPower) {
+    return Math.min(3, 1 + (rank >= 2 ? 1 : 0) + (doubleShotPower ? 1 : 0));
+  }
+
+  // Patron de disparo segun el numero de proyectiles (1, 2 o 3).
+  function fireShipVolley(x, y, angle, nose, shots) {
+    if (shots >= 3) {
       firePlayerBullet(x, y, angle, nose, 0);
       firePlayerBullet(x, y, angle, nose, 8);
       firePlayerBullet(x, y, angle, nose, -8);
-    } else if (doubleShot || cannonShot) {
+    } else if (shots === 2) {
       firePlayerBullet(x, y, angle, nose, 6);
       firePlayerBullet(x, y, angle, nose, -6);
     } else {
@@ -1275,14 +1299,13 @@
     const p = state.player;
     if (!p) return;
     const angle = p.angle || 0;
-    const doubleShot = !!mods.doubleShot || p.rank === 3;
-    const cannonShot = p.rank >= 2 && p.rank < 3;
+    const shots = mainShipShotCount(p.rank, !!mods.doubleShot);
     const nose = (p.baseR || 18) + 8;
-    fireShipVolley(p.x, p.y, angle, nose, doubleShot, cannonShot);
+    fireShipVolley(p.x, p.y, angle, nose, shots);
     if (mods.tripleShips) {
       // Cada escolta dispara desde su posicion con el mismo patron que la nave principal.
       for (const e of getEscortPositions(p)) {
-        fireShipVolley(e.x, e.y, angle, nose * ESCORT_SCALE, doubleShot, cannonShot);
+        fireShipVolley(e.x, e.y, angle, nose * ESCORT_SCALE, shots);
       }
     }
   }
@@ -1298,6 +1321,10 @@
     if (mods.shieldActive) { spawnParticleBurst(p.x, p.y, '#66cfff', 8); return; }
     // Salto del robot humanoide: esquiva el golpe mientras esta en el aire.
     if (p.rank === 3 && p.jumpTimer > 0) { spawnParticleBurst(p.x, p.y, '#bfe9ff', 6); return; }
+    // Gracia tras un golpe: escudo/salto/invulnerabilidad van antes y no la
+    // consumen; los impactos simultaneos no se acumulan en el mismo instante.
+    if (p.hitGrace > 0) return;
+    p.hitGrace = CONFIG.PLAYER_HIT_GRACE;
     // Agachado: el robot encaja el golpe y reduce el daño recibido un 40 %.
     const guardMul = (p.rank === 3 && p.crouching) ? CONFIG.ROBOT_CROUCH_DMG_MUL : 1;
     // Rangos 1-3: la barra absorbe el daño antes que el HP.
@@ -1349,10 +1376,15 @@
       range: Math.hypot(W, H) * 1.1, arc: LASER_ARC, dmg,
       knockback: 0, finisher: false,
     };
-    if (state.boss && meleeHits(strike, state.boss.x, state.boss.y, state.boss.r)) {
+    const boss = state.boss;
+    if (boss && meleeHits(strike, boss.x, boss.y, boss.r)) {
       const bossDmg = Math.max(1, Math.round(dmg * LASER_BOSS_DMG_MUL));
-      damageBoss(bossDmg, state.boss.x, state.boss.y);
-      spawnDamageText(state.boss.x, state.boss.y - state.boss.r * 0.4, bossDmg, { color: '#ffb3c2' });
+      // Guardar la posicion antes de dañar: si el jefe muere, state.boss pasa a null.
+      const hitX = boss.x, hitY = boss.y, hitR = boss.r;
+      const result = damageBoss(bossDmg, hitX, hitY);
+      if (!result.blocked) {
+        spawnDamageText(hitX, hitY - hitR * 0.4, bossDmg, { color: '#ffb3c2' });
+      }
     }
     const def = state.currentLevelDef;
     if (def && typeof def.melee === 'function') def.melee(api, strike);
@@ -1475,14 +1507,19 @@
     let hits = 0;
     // El jefe es generico del motor: se golpea aqui con la misma logica que las balas.
     // El cuerpo a cuerpo pega menos a los jefes para no facilitar demasiado sus batallas.
-    if (state.boss && meleeHits(strike, state.boss.x, state.boss.y, state.boss.r)) {
+    const boss = state.boss;
+    if (boss && meleeHits(strike, boss.x, boss.y, boss.r)) {
       const bossDmg = Math.max(1, Math.round(dmg * CONFIG.MELEE_BOSS_DMG_MUL));
-      const hitX = state.boss.x - Math.cos(strike.angle) * state.boss.r * 0.6;
-      const hitY = state.boss.y - Math.sin(strike.angle) * state.boss.r * 0.6;
-      damageBoss(bossDmg, hitX, hitY);
-      spawnDamageText(state.boss.x, state.boss.y - state.boss.r * 0.4, bossDmg, {
-        color: isFinisher ? '#ffd34d' : '#ffe9a6', finisher: isFinisher,
-      });
+      const hitX = boss.x - Math.cos(strike.angle) * boss.r * 0.6;
+      const hitY = boss.y - Math.sin(strike.angle) * boss.r * 0.6;
+      // Guardar la posicion antes de dañar: si el jefe muere, state.boss pasa a null.
+      const textX = boss.x, textY = boss.y, textR = boss.r;
+      const result = damageBoss(bossDmg, hitX, hitY);
+      if (!result.blocked) {
+        spawnDamageText(textX, textY - textR * 0.4, bossDmg, {
+          color: isFinisher ? '#ffd34d' : '#ffe9a6', finisher: isFinisher,
+        });
+      }
       hits++;
     }
     // Enemigos propios de cada nivel: devuelven cuantos alcanzaron.
@@ -1572,7 +1609,7 @@
       if (p.exploding <= 0) {
         state.lives -= 1;
         if (state.lives <= 0) { state.gameOver = true; }
-        else { p.x = W * 0.2; p.y = H * 0.5; p.hp = p.maxHp; p.invuln = CONFIG.PLAYER_INVULN_TIME; p.blink = 0; p.exploding = 0; p.slowTimer = 0; p.slowFactor = 1; state.enemyBullets = []; resetAbilityGesture(); }
+        else { p.x = W * 0.2; p.y = H * 0.5; p.hp = p.maxHp; p.invuln = CONFIG.PLAYER_INVULN_TIME; p.hitGrace = 0; p.blink = 0; p.exploding = 0; p.slowTimer = 0; p.slowFactor = 1; state.enemyBullets = []; resetAbilityGesture(); }
       }
       return;
     }
@@ -1641,6 +1678,7 @@
 
     // El jefe puede activar sus habilidades (escudo, velocidad, disparos, clones, salud).
     updateBossAbilities(dt);
+    state.bossContactCd = Math.max(0, state.bossContactCd - dt);
 
     // El nivel activo actualiza sus enemigos, spawns y jefe.
     const def = state.currentLevelDef;
@@ -1650,7 +1688,15 @@
     state.particles = state.particles.filter((part) => part.life > 0);
 
     if (window.GamePowers) {
-      window.GamePowers.update(dt, { player: state.player, height: H, gameOver: state.gameOver, win: state.win, addAbility: addAbilityToSlot });
+      window.GamePowers.update(dt, {
+        player: state.player,
+        width: W,
+        height: H,
+        bullets: state.bullets, // el poder Melodía destruye sus naves con estas balas
+        gameOver: state.gameOver,
+        win: state.win,
+        addAbility: addAbilityToSlot,
+      });
       // Poder Láser: daño por tick del haz (se resuelve tras mover enemigos).
       updateLaser(dt, window.GamePowers.getModifiers());
     }
@@ -1662,14 +1708,15 @@
   // Daño generico al jefe (lo usan las balas y los golpes cuerpo a cuerpo).
   function damageBoss(amount, hitX, hitY) {
     const boss = state.boss;
-    if (!boss) return;
+    if (!boss) return { blocked: false, dealt: 0, killed: false };
     if (bossAbilityActive(boss, 'escudo')) {
       // El escudo del jefe bloquea el golpe sin bajarle vida.
       spawnParticleBurst(hitX, hitY, '#66cfff', 6);
-      return;
+      return { blocked: true, dealt: 0, killed: false };
     }
     boss.hp -= amount;
     spawnParticleBurst(hitX, hitY, '#ffd0d0', 4);
+    let killed = false;
     if (boss.hp <= 0) {
       const def = state.currentLevelDef;
       spawnParticleBurst(boss.x, boss.y, '#ffcc66', 40);
@@ -1681,9 +1728,11 @@
         spawnParticleBurst(boss.x, boss.y, '#ff6666', 60);
         state.boss = null;
         state.win = true;
+        killed = true;
         addScore(boss.score || 0);
       }
     }
+    return { blocked: false, dealt: amount, killed };
   }
 
   function handleCollisions() {
@@ -1718,8 +1767,11 @@
       if (dist(p, b) < p.r + b.r) { state.enemyBullets.splice(i, 1); damagePlayer(b.dmg); }
     }
 
-    // Contacto con el jefe
-    if (state.boss && dist(p, state.boss) < p.r + state.boss.r) { damagePlayer(state.boss.contactDmg || 80); }
+    // Contacto con el jefe: con recarga para no aplicar dano en cada frame.
+    if (state.boss && state.bossContactCd <= 0 && dist(p, state.boss) < p.r + state.boss.r) {
+      state.bossContactCd = CONFIG.BOSS_CONTACT_COOLDOWN;
+      damagePlayer(state.boss.contactDmg || 80);
+    }
   }
 
   // --- Render ---
@@ -2538,11 +2590,12 @@
 
     // Los tiempos de habilidades se muestran en el marco, no en texto.
 
-    // Slots de habilidad: 7 casilleros fijos, uno por tipo de poder.
+    // Slots de habilidad: 8 casilleros fijos, uno por tipo de poder.
     // Los vacios muestran su icono atenuado; cada uno guarda hasta 3 copias.
+    // El ancho se ajusta para que los 8 casilleros quepan en el canvas (960 px).
     const slots = (p && p.abilities) ? p.abilities : ABILITY_SLOTS.map(() => null);
     const selected = p ? p.selectedAbility : 0;
-    const slotY = H - 58; const slotH = 38; const slotW = 118; const slotGap = 8;
+    const slotY = H - 58; const slotH = 38; const slotW = 106; const slotGap = 5;
     const slotCount = Math.max(1, slots.length);
     const startX = W / 2 - (slotW * slotCount + slotGap * (slotCount - 1)) / 2;
     ctx.textAlign = 'left';
@@ -2555,7 +2608,7 @@
       if (def.type && window.GamePowers && typeof window.GamePowers.drawIcon === 'function') {
         window.GamePowers.drawIcon(ctx, def.type, x + 17, slotY + slotH / 2, 8, performance.now() / 1000, i * 1.3, slot ? (isSel ? 0.9 : 0.65) : 0.22);
       }
-      // Numero del casillero (1-7) en la esquina superior izquierda.
+      // Numero del casillero (1-8) en la esquina superior izquierda.
       ctx.fillStyle = '#7f93b3'; ctx.font = '9px Arial';
       ctx.fillText(String(i + 1), x + 4, slotY + 10);
       // Nombre del poder; en los casilleros vacios se muestra atenuado.
@@ -2572,7 +2625,7 @@
     ctx.fillStyle = '#b9c7e6'; ctx.font = '12px Arial'; ctx.textAlign = 'center';
     const k = state.config.bindings;
     const moveKeys = ['moveUp', 'moveLeft', 'moveDown', 'moveRight'].map((a) => bindingLabel(k[a])).join('/');
-    ctx.fillText(`Mover: ${moveKeys} o mouse | Girar: ${bindingLabel(k.rotateStep)} (${CONFIG.ROTATE_STEP_DEG}°) o ${bindingLabel(k.rotateLeft)}/${bindingLabel(k.rotateRight)} | Disparo: automático | ${bindingLabel(k.changeAbility)}: cambiar | ${bindingLabel(k.activateAbility)}: activar | 1-7: elegir casillero`, W / 2, slotY - 22);
+    ctx.fillText(`Mover: ${moveKeys} o mouse | Girar: ${bindingLabel(k.rotateStep)} (${CONFIG.ROTATE_STEP_DEG}°) o ${bindingLabel(k.rotateLeft)}/${bindingLabel(k.rotateRight)} | Disparo: automático | ${bindingLabel(k.changeAbility)}: cambiar | ${bindingLabel(k.activateAbility)}: activar | 1-8: elegir casillero`, W / 2, slotY - 22);
     ctx.fillText(`${bindingLabel(k.abilityGesture)}: rápido atrás / mantener activa | Clic izq.: siguiente | ${bindingLabel(k.menu)}: menú | Reasigna en Configuración`, W / 2, slotY - 8);
     // Pista contextual del robot humanoide (rango 3).
     if (p && p.rank === 3) {
@@ -2819,7 +2872,15 @@
     slowPlayer, clearSlow, isPlayerShielded,
     meleeHits, spawnDamageText,
     bossAbilityActive, bossCloneOffsets, bossSpeedMul,
-    maybeDrop(x, y) { if (window.GamePowers) window.GamePowers.maybeDrop(x, y); },
+    maybeDrop(x, y, chanceMul) { return window.GamePowers ? window.GamePowers.maybeDrop(x, y, chanceMul) : false; },
+  };
+
+  // Hook para los tests automatizados (tests/combat-balance.test.js). El juego
+  // en el navegador no lo usa; solo expone estado y funciones ya existentes.
+  window.GameEngine = {
+    CONFIG, state, api,
+    resetRun, startLevel, damagePlayer, handleCollisions,
+    fireShipVolley, shootPlayer, mainShipShotCount, isPlayerShielded, update,
   };
 
   // Inicio
