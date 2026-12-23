@@ -1135,7 +1135,8 @@
     if (m.kind === 'jelly') jellyExplosion(api, m, !meleeKill);
     else api.spawnParticleBurst(m.x, m.y, colors[m.kind] || '#d9ecff', 18);
     api.addScore(m.score);
-    api.maybeDrop(m.x, m.y);
+    // Las medusas son muchas y debiles: sueltan poderes con la mitad de probabilidad.
+    api.maybeDrop(m.x, m.y, m.kind === 'jelly' ? 0.5 : 1);
     if (m.kind === 'octopus' && L.grab && L.grab.octopus === m) releaseGrab(api);
     L.mobs.splice(index, 1);
   }
